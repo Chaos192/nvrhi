@@ -2652,6 +2652,10 @@ namespace nvrhi
         VariableRateShadingState shadingRateState;
 
         BindingLayoutVector bindingLayouts;
+
+        // (Draxor fork) Vulkan: the line width is dynamic state (GraphicsState::lineWidth) instead of 1. Widths other
+        // than 1 need the device's wideLines feature. Ignored by D3D11 / D3D12, which only draw 1-pixel lines.
+        bool dynamicLineWidth = false;
         
         GraphicsPipelineDesc& setPrimType(PrimitiveType value) { primType = value; return *this; }
         GraphicsPipelineDesc& setPatchControlPoints(uint32_t value) { patchControlPoints = value; return *this; }
@@ -2667,6 +2671,7 @@ namespace nvrhi
         GraphicsPipelineDesc& setRenderState(const RenderState& value) { renderState = value; return *this; }
         GraphicsPipelineDesc& setVariableRateShadingState(const VariableRateShadingState& value) { shadingRateState = value; return *this; }
         GraphicsPipelineDesc& addBindingLayout(IBindingLayout* layout) { bindingLayouts.push_back(layout); return *this; }
+        GraphicsPipelineDesc& setDynamicLineWidth(bool value) { dynamicLineWidth = value; return *this; }
     };
 
     class IGraphicsPipeline : public IResource
@@ -2795,6 +2800,9 @@ namespace nvrhi
         IBuffer* indirectParams = nullptr;
         IBuffer* indirectCountBuffer = nullptr;
 
+        // (Draxor fork) The line width of a pipeline made with GraphicsPipelineDesc::dynamicLineWidth (0 means 1)
+        float lineWidth = 0.f;
+
         GraphicsState& setPipeline(IGraphicsPipeline* value) { pipeline = value; return *this; }
         GraphicsState& setFramebuffer(IFramebuffer* value) { framebuffer = value; return *this; }
         GraphicsState& setViewport(const ViewportState& value) { viewport = value; return *this; }
@@ -2806,6 +2814,7 @@ namespace nvrhi
         GraphicsState& setIndexBuffer(const IndexBufferBinding& value) { indexBuffer = value; return *this; }
         GraphicsState& setIndirectParams(IBuffer* value) { indirectParams = value; return *this; }
         GraphicsState& setIndirectCountBuffer(IBuffer* value) { indirectCountBuffer = value; return *this; }
+        GraphicsState& setLineWidth(float value) { lineWidth = value; return *this; }
     };
 
     struct DrawArguments

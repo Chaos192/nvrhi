@@ -387,10 +387,12 @@ namespace nvrhi::vulkan
 
         pso->usesBlendConstants = blendState.usesConstantColor(uint32_t(fbinfo.colorFormats.size()));
 
-        static_vector<vk::DynamicState, 5> dynamicStates = {
+        static_vector<vk::DynamicState, 6> dynamicStates = {
             vk::DynamicState::eViewport,
             vk::DynamicState::eScissor
         };
+        if (pso->desc.dynamicLineWidth) // (Draxor fork)
+            dynamicStates.push_back(vk::DynamicState::eLineWidth);
         if (pso->usesBlendConstants)
             dynamicStates.push_back(vk::DynamicState::eBlendConstants);
         if (pso->desc.renderState.depthStencilState.dynamicStencilRef)
@@ -604,6 +606,13 @@ namespace nvrhi::vulkan
         if (pso->usesBlendConstants && (updatePipeline || m_CurrentGraphicsState.blendConstantColor != state.blendConstantColor))
         {
             m_CurrentCmdBuf->cmdBuf.setBlendConstants(&state.blendConstantColor.r);
+        }
+
+        // (Draxor fork) Dynamic line width: set for every pipeline that has it (a pipeline bound in between may have
+        // left the state undefined), 1 when the state says 0
+        if (pso->desc.dynamicLineWidth && (updatePipeline || m_CurrentGraphicsState.lineWidth != state.lineWidth))
+        {
+            m_CurrentCmdBuf->cmdBuf.setLineWidth(state.lineWidth > 0.f ? state.lineWidth : 1.f);
         }
 
         if (state.indexBuffer.buffer && m_CurrentGraphicsState.indexBuffer != state.indexBuffer)
