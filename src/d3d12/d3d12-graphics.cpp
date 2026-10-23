@@ -21,6 +21,7 @@
 */
 
 #include "d3d12-backend.h"
+#include "d3d12-pipeline-library.h" // (Draxor fork)
 
 #include <nvrhi/common/misc.h>
 #include <sstream>
@@ -169,9 +170,22 @@ namespace nvrhi::d3d12
         }
 #endif
 
-        const HRESULT hr = m_Context.device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipelineState));
+        // (Draxor fork) From DeviceDesc::pPipelineLibrary when it has it
+        PipelineKeyHasher key;
+        key.addValue(pRS->blobHash);
+        key.addBytecode(desc.VS).addBytecode(desc.HS).addBytecode(desc.DS).addBytecode(desc.GS).addBytecode(desc.PS);
+        key.addBlendState(desc.BlendState).addValue(desc.SampleMask).addValue(desc.RasterizerState);
+        key.addDepthStencilState(desc.DepthStencilState).addInputLayout(desc.InputLayout);
+        key.addValue(desc.IBStripCutValue).addValue(desc.PrimitiveTopologyType).addValue(desc.NumRenderTargets);
+        key.addValue(desc.RTVFormats).addValue(desc.DSVFormat).addValue(desc.SampleDesc).addValue(desc.Flags);
 
-        if (FAILED(hr))
+        pipelineState = loadOrCreatePipelineState(m_Context, key.key(L'G'), desc,
+            [](ID3D12PipelineLibrary* library, LPCWSTR name, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* d, REFIID riid, void** out)
+                { return library->LoadGraphicsPipeline(name, d, riid, out); },
+            [this](const D3D12_GRAPHICS_PIPELINE_STATE_DESC* d, REFIID riid, void** out)
+                { return m_Context.device->CreateGraphicsPipelineState(d, riid, out); });
+
+        if (!pipelineState)
         {
             m_Context.error("Failed to create a graphics pipeline state object");
             return nullptr;

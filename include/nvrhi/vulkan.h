@@ -43,6 +43,10 @@ namespace nvrhi::vulkan
         virtual void queueWaitForSemaphore(CommandQueue waitQueue, VkSemaphore semaphore, uint64_t value) = 0;
         virtual void queueSignalSemaphore(CommandQueue executionQueue, VkSemaphore semaphore, uint64_t value) = 0;
         virtual uint64_t queueGetCompletedInstance(CommandQueue queue) = 0;
+
+        // (Draxor fork) The contents of the device's VkPipelineCache (vkGetPipelineCacheData), for saving and passing
+        // back in DeviceDesc::pipelineCacheData next time. False if there is no cache or the call fails.
+        virtual bool getPipelineCacheData(std::vector<uint8_t>& outData) = 0;
     };
 
     typedef RefCountPtr<IDevice> DeviceHandle;
@@ -83,6 +87,12 @@ namespace nvrhi::vulkan
         bool logBufferLifetime = false;
 
         std::string vulkanLibraryName; // if empty, use default
+
+        // (Draxor fork) Optional initial contents of the device's VkPipelineCache (what getPipelineCacheData returned
+        // in an earlier run). The application should check the cache header (vendor, device, pipelineCacheUUID) before
+        // passing it.
+        const void* pipelineCacheData = nullptr;
+        size_t pipelineCacheDataSize = 0;
     };
 
     NVRHI_API DeviceHandle createDevice(const DeviceDesc& desc);

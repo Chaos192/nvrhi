@@ -1206,6 +1206,7 @@ namespace nvrhi::vulkan
         void queueWaitForSemaphore(CommandQueue waitQueue, VkSemaphore semaphore, uint64_t value) override;
         void queueSignalSemaphore(CommandQueue executionQueue, VkSemaphore semaphore, uint64_t value) override;
         uint64_t queueGetCompletedInstance(CommandQueue queue) override;
+        bool getPipelineCacheData(std::vector<uint8_t>& outData) override; // (Draxor fork)
 
     private:
         // Warning m_AftermathCrashDump helper must be first due to reverse destruction order

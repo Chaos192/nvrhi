@@ -139,6 +139,11 @@ namespace nvrhi::d3d12
         // Enable D3D12 Enhanced Barriers, if supported.
         // Use device->queryFeatureSupport(Feature::EnhancedBarriers) to query the actual support.
         bool enableEnhancedBarriers = true;
+
+        // (Draxor fork) Optional: graphics and compute pipeline states are loaded from this library when it has them
+        // and stored into it when they're created, keyed by a hash of their description. The application creates it
+        // (from data it saved, ID3D12Device1::CreatePipelineLibrary) and serializes it; NVRHI only uses it.
+        ID3D12PipelineLibrary* pPipelineLibrary = nullptr;
     };
 
     NVRHI_API DeviceHandle createDevice(const DeviceDesc& desc);

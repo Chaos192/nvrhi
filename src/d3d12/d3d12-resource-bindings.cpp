@@ -21,6 +21,7 @@
 */
 
 #include "d3d12-backend.h"
+#include "d3d12-pipeline-library.h" // (Draxor fork)
 
 #include <nvrhi/common/misc.h>
 #include <sstream>
@@ -777,6 +778,9 @@ namespace nvrhi::d3d12
         }
 
         // Create the RS object
+
+        // (Draxor fork) The serialized description's hash: part of the pipeline library keys of the pipelines using it
+        rootsig->blobHash = PipelineKeyHasher().add(rsBlob->GetBufferPointer(), rsBlob->GetBufferSize()).value();
 
         res = m_Context.device->CreateRootSignature(0, rsBlob->GetBufferPointer(), rsBlob->GetBufferSize(), IID_PPV_ARGS(&rootsig->handle));
 

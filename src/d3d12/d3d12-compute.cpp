@@ -21,6 +21,7 @@
 */
 
 #include "d3d12-backend.h"
+#include "d3d12-pipeline-library.h" // (Draxor fork)
 
 #include <nvrhi/common/misc.h>
 #include <sstream>
@@ -67,9 +68,17 @@ namespace nvrhi::d3d12
         }
 #endif
 
-        const HRESULT hr = m_Context.device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&pipelineState));
+        // (Draxor fork) From DeviceDesc::pPipelineLibrary when it has it
+        PipelineKeyHasher key;
+        key.addValue(pRS->blobHash).addBytecode(desc.CS);
 
-        if (FAILED(hr))
+        pipelineState = loadOrCreatePipelineState(m_Context, key.key(L'C'), desc,
+            [](ID3D12PipelineLibrary* library, LPCWSTR name, const D3D12_COMPUTE_PIPELINE_STATE_DESC* d, REFIID riid, void** out)
+                { return library->LoadComputePipeline(name, d, riid, out); },
+            [this](const D3D12_COMPUTE_PIPELINE_STATE_DESC* d, REFIID riid, void** out)
+                { return m_Context.device->CreateComputePipelineState(d, riid, out); });
+
+        if (!pipelineState)
         {
             m_Context.error("Failed to create a compute pipeline state object");
             return nullptr;
