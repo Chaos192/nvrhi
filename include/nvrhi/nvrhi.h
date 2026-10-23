@@ -2065,12 +2065,14 @@ namespace nvrhi
     static_assert(sizeof(BindingLayoutItem) == 8, "sizeof(BindingLayoutItem) is supposed to be 8 bytes");
 
     // Describes compile-time settings for HLSL -> SPIR-V register allocation.
+    // (Draxor fork) All zero by default: Draxor compiles HLSL to SPIR-V without the -fvk-[stbu]-shift options, so a
+    // register's Vulkan binding is its HLSL register number. Upstream's defaults are 0 / 128 / 256 / 384.
     struct VulkanBindingOffsets
     {
         uint32_t shaderResource = 0;
-        uint32_t sampler = 128;
-        uint32_t constantBuffer = 256;
-        uint32_t unorderedAccess = 384;
+        uint32_t sampler = 0;
+        uint32_t constantBuffer = 0;
+        uint32_t unorderedAccess = 0;
 
         constexpr VulkanBindingOffsets& setShaderResourceOffset(uint32_t value) { shaderResource = value; return *this; }
         constexpr VulkanBindingOffsets& setSamplerOffset(uint32_t value) { sampler = value; return *this; }
