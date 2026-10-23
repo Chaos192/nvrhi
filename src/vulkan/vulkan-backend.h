@@ -1326,6 +1326,9 @@ namespace nvrhi::vulkan
 
         void commitBarriers() override;
 
+        void beginExplicitRenderPass(IFramebuffer* framebuffer, const RenderPassDesc& desc) override; // (Draxor fork)
+        void endExplicitRenderPass() override;
+
         ResourceStates getTextureSubresourceState(ITexture* texture, ArraySlice arraySlice, MipLevel mipLevel) override;
         ResourceStates getBufferState(IBuffer* buffer) override;
 
@@ -1355,6 +1358,8 @@ namespace nvrhi::vulkan
         GraphicsState m_CurrentGraphicsState{};
         ComputeState m_CurrentComputeState{};
         MeshletState m_CurrentMeshletState{};
+        bool m_InExplicitRenderPass = false;   // (Draxor fork) between beginExplicitRenderPass and endExplicitRenderPass
+        bool m_ExplicitPassDiscards = false;   // (Draxor fork) ... and that pass stores an attachment with DontCare
         rt::State m_CurrentRayTracingState;
         bool m_AnyVolatileBufferWrites = false;
         bool m_BindingStatesDirty = false;
@@ -1373,6 +1378,7 @@ namespace nvrhi::vulkan
 
         void beginRenderPass(nvrhi::IFramebuffer* framebuffer);
         void endRenderPass();
+        void explicitRenderPassEndedImplicitly(); // (Draxor fork)
 
         void insertGraphicsResourceBarriers(const GraphicsState& state);
         void insertComputeResourceBarriers(const ComputeState& state);

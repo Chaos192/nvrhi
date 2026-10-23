@@ -1145,6 +1145,44 @@ namespace nvrhi::validation
         m_CommandList->commitBarriers();
     }
 
+    // (Draxor fork)
+    void CommandListWrapper::beginExplicitRenderPass(IFramebuffer* framebuffer, const RenderPassDesc& desc)
+    {
+        if (!requireOpenState())
+            return;
+        if (!requireType(CommandQueue::Graphics, "beginExplicitRenderPass"))
+            return;
+        if (!framebuffer)
+        {
+            error("beginExplicitRenderPass: framebuffer is NULL");
+            return;
+        }
+        const FramebufferDesc& fb = framebuffer->getDesc();
+        if (desc.colorAttachments.size() > fb.colorAttachments.size())
+            error("beginExplicitRenderPass: more colour attachment ops than the framebuffer has colour attachments");
+        // A transient attachment has no contents to load nor anywhere to store them
+        for (size_t i = 0; i < fb.colorAttachments.size(); i++)
+        {
+            const RenderPassAttachment ops = i < desc.colorAttachments.size() ? desc.colorAttachments[i] : RenderPassAttachment();
+            if (fb.colorAttachments[i].valid() && fb.colorAttachments[i].texture->getDesc().isTransient
+                && (ops.loadOp == LoadOp::Load || ops.storeOp == StoreOp::Store))
+                warning("beginExplicitRenderPass: colour attachment " + std::to_string(i)
+                    + " is transient: load it with Clear or DontCare and store it with DontCare");
+        }
+        if (fb.depthAttachment.valid() && fb.depthAttachment.texture->getDesc().isTransient
+            && (desc.depthAttachment.loadOp == LoadOp::Load || desc.depthAttachment.storeOp == StoreOp::Store))
+            warning("beginExplicitRenderPass: the depth attachment is transient: load it with Clear or DontCare and store it with DontCare");
+        m_CommandList->beginExplicitRenderPass(framebuffer, desc);
+    }
+
+    // (Draxor fork)
+    void CommandListWrapper::endExplicitRenderPass()
+    {
+        if (!requireOpenState())
+            return;
+        m_CommandList->endExplicitRenderPass();
+    }
+
     ResourceStates CommandListWrapper::getTextureSubresourceState(ITexture* texture, ArraySlice arraySlice, MipLevel mipLevel)
     {
         if (!requireOpenState())

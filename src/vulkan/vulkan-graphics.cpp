@@ -519,12 +519,124 @@ namespace nvrhi::vulkan
 
     void CommandList::endRenderPass()
     {
+        if (m_InExplicitRenderPass) // (Draxor fork)
+            explicitRenderPassEndedImplicitly();
+
         if (m_CurrentGraphicsState.framebuffer || m_CurrentMeshletState.framebuffer)
         {
             m_CurrentCmdBuf->cmdBuf.endRendering();
             m_CurrentGraphicsState.framebuffer = nullptr;
             m_CurrentMeshletState.framebuffer = nullptr;
         }
+    }
+
+    // (Draxor fork) Explicit render passes
+
+    static vk::AttachmentLoadOp convertLoadOp(LoadOp op)
+    {
+        switch (op)
+        {
+            case LoadOp::Clear: return vk::AttachmentLoadOp::eClear;
+            case LoadOp::DontCare: return vk::AttachmentLoadOp::eDontCare;
+            default: return vk::AttachmentLoadOp::eLoad;
+        }
+    }
+
+    static vk::AttachmentStoreOp convertStoreOp(StoreOp op)
+    {
+        return op == StoreOp::DontCare ? vk::AttachmentStoreOp::eDontCare : vk::AttachmentStoreOp::eStore;
+    }
+
+    void CommandList::beginExplicitRenderPass(IFramebuffer* _framebuffer, const RenderPassDesc& desc)
+    {
+        assert(m_CurrentCmdBuf);
+
+        if (m_InExplicitRenderPass)
+        {
+            m_Context.error("beginExplicitRenderPass: the previous explicit render pass wasn't ended (endExplicitRenderPass)");
+            m_InExplicitRenderPass = false;
+            m_ExplicitPassDiscards = false;
+        }
+        endRenderPass();
+
+        Framebuffer* framebuffer = checked_cast<Framebuffer*>(_framebuffer);
+        if (!framebuffer)
+            return;
+
+        // The attachments into their states now: no barrier may come inside the pass
+        if (m_EnableAutomaticBarriers)
+            setResourceStatesForFramebuffer(framebuffer);
+        commitBarriers();
+
+        // The framebuffer's attachments with this pass's load / store ops and clear values
+        static_vector<vk::RenderingAttachmentInfo, c_MaxRenderTargets> colorAttachments = framebuffer->colorAttachments;
+        for (size_t i = 0; i < colorAttachments.size(); i++)
+        {
+            const RenderPassAttachment ops = i < desc.colorAttachments.size() ? desc.colorAttachments[i] : RenderPassAttachment();
+            const Color& c = ops.clearColor;
+            colorAttachments[i]
+                .setLoadOp(convertLoadOp(ops.loadOp))
+                .setStoreOp(convertStoreOp(ops.storeOp))
+                .setClearValue(vk::ClearValue(vk::ClearColorValue(std::array<float, 4>{ c.r, c.g, c.b, c.a })));
+        }
+        const vk::ClearValue depthStencilClear(vk::ClearDepthStencilValue(desc.depthAttachment.clearDepth, desc.depthAttachment.clearStencil));
+        vk::RenderingAttachmentInfo depthAttachment = framebuffer->depthAttachment;
+        depthAttachment
+            .setLoadOp(convertLoadOp(desc.depthAttachment.loadOp))
+            .setStoreOp(convertStoreOp(desc.depthAttachment.storeOp))
+            .setClearValue(depthStencilClear);
+        vk::RenderingAttachmentInfo stencilAttachment = framebuffer->stencilAttachment;
+        stencilAttachment
+            .setLoadOp(convertLoadOp(desc.stencilLoadOp))
+            .setStoreOp(convertStoreOp(desc.stencilStoreOp))
+            .setClearValue(depthStencilClear);
+
+        vk::RenderingInfo renderingInfo = vk::RenderingInfo()
+            .setRenderArea(vk::Rect2D()
+                .setOffset(vk::Offset2D(0, 0))
+                .setExtent(vk::Extent2D(framebuffer->framebufferInfo.width, framebuffer->framebufferInfo.height)))
+            .setLayerCount(framebuffer->framebufferInfo.arraySize)
+            .setColorAttachmentCount(uint32_t(colorAttachments.size()))
+            .setPColorAttachments(colorAttachments.data())
+            .setPDepthAttachment(depthAttachment.imageView ? &depthAttachment : nullptr)
+            .setPStencilAttachment(stencilAttachment.imageView ? &stencilAttachment : nullptr);
+
+        m_CurrentCmdBuf->cmdBuf.beginRendering(renderingInfo);
+        m_CurrentCmdBuf->referencedResources.push_back(framebuffer);
+
+        // setGraphicsState / setMeshletState with this framebuffer draw into this pass
+        m_CurrentGraphicsState.framebuffer = framebuffer;
+        m_CurrentMeshletState.framebuffer = framebuffer;
+        m_InExplicitRenderPass = true;
+        m_ExplicitPassDiscards = (depthAttachment.imageView && desc.depthAttachment.storeOp == StoreOp::DontCare)
+            || (stencilAttachment.imageView && desc.stencilStoreOp == StoreOp::DontCare);
+        for (size_t i = 0; i < colorAttachments.size() && i < desc.colorAttachments.size(); i++)
+            m_ExplicitPassDiscards = m_ExplicitPassDiscards || desc.colorAttachments[i].storeOp == StoreOp::DontCare;
+    }
+
+    void CommandList::endExplicitRenderPass()
+    {
+        if (!m_InExplicitRenderPass)
+            return; // (already ended by an operation that can't be recorded inside a pass, which reported it if it lost anything)
+
+        m_InExplicitRenderPass = false;
+        m_ExplicitPassDiscards = false;
+        endRenderPass();
+    }
+
+    void CommandList::explicitRenderPassEndedImplicitly()
+    {
+        // Every attachment stored: the draws that follow go on in an ordinary pass (loading what was stored), only
+        // slower. One that discards: its attachments are lost here, so say so.
+        if (m_ExplicitPassDiscards)
+        {
+            m_Context.error("An operation that can't be recorded inside a render pass (a copy, clear, dispatch, query, a "
+                "barrier or another framebuffer) ended the explicit render pass begun by beginExplicitRenderPass, which stores "
+                "attachments with DontCare: they are undefined from here. Record it before beginExplicitRenderPass or after "
+                "endExplicitRenderPass.");
+        }
+        m_InExplicitRenderPass = false;
+        m_ExplicitPassDiscards = false;
     }
 
     static vk::Viewport VKViewportWithDXCoords(const Viewport& v)
