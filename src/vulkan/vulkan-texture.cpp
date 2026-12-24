@@ -360,6 +360,10 @@ namespace nvrhi::vulkan
         Texture *texture = new Texture(m_Context, m_Allocator);
         assert(texture);
         fillTextureInfo(texture, desc);
+        // (Draxor fork) Render targets and depth buffers stay the graphics queue's: sharing would cost them their compression
+        // on some GPUs. A compute queue's textures are storage or sampled ones.
+        if (!desc.isRenderTarget && !(getFormatInfo(desc.format).hasDepth || getFormatInfo(desc.format).hasStencil))
+            m_Context.setQueueSharing(texture->imageInfo);
 
         vk::Result res = m_Context.device.createImage(&texture->imageInfo, m_Context.allocationCallbacks, &texture->image);
         ASSERT_VK_OK(res);

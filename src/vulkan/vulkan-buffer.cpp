@@ -116,6 +116,7 @@ namespace nvrhi::vulkan
             .setSize(size)
             .setUsage(usageFlags)
             .setSharingMode(vk::SharingMode::eExclusive);
+        m_Context.setQueueSharing(bufferInfo);
 
 #if _WIN32
         const auto handleType = vk::ExternalMemoryHandleTypeFlagBits::eOpaqueWin32;

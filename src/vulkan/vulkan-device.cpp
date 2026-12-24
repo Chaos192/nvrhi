@@ -21,6 +21,7 @@
 */
 
 #include "vulkan-backend.h"
+#include <algorithm>
 #include <unordered_map>
 #include <sstream>
 
@@ -71,6 +72,13 @@ namespace nvrhi::vulkan
         {
             m_Queues[uint32_t(CommandQueue::Copy)] = std::make_unique<Queue>(m_Context,
                 CommandQueue::Copy, desc.transferQueue, desc.transferQueueIndex);
+        }
+
+        for (const auto& [queue, family] : { std::make_pair(desc.graphicsQueue, desc.graphicsQueueIndex),
+            std::make_pair(desc.computeQueue, desc.computeQueueIndex), std::make_pair(desc.transferQueue, desc.transferQueueIndex) })
+        {
+            if (queue && std::find(m_Context.queueFamilies.begin(), m_Context.queueFamilies.end(), uint32_t(family)) == m_Context.queueFamilies.end())
+                m_Context.queueFamilies.push_back(uint32_t(family));
         }
 
         // maps Vulkan extension strings into the corresponding boolean flags in Device

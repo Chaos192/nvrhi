@@ -29,7 +29,7 @@ namespace nvrhi::vulkan
         : m_Device(device)
         , m_Context(context)
         , m_CommandListParameters(parameters)
-        , m_StateTracker(context.messageCallback)
+        , m_StateTracker(context.messageCallback, parameters.queueType)
         , m_UploadManager(std::make_unique<UploadManager>(device, parameters.uploadChunkSize, 0, false))
         , m_ScratchManager(std::make_unique<UploadManager>(device, parameters.scratchChunkSize, parameters.scratchMaxMemory, true))
     {

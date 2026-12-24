@@ -48,6 +48,35 @@ namespace nvrhi
         return mipLevel + arraySlice * desc.mipLevels;
     }
 
+    bool CommandListResourceStateTracker::needsTransition(ResourceStates current, ResourceStates required) const
+    {
+        if (current == required)
+            return false;
+
+        const ResourceStates readStates = m_Queue == CommandQueue::Graphics
+            ? ResourceStates::ShaderResource
+            : ResourceStates::ConstantBuffer | ResourceStates::ShaderResource | ResourceStates::IndirectArgument | ResourceStates::CopySource;
+        return (current & ~readStates) != 0 || (current & required) != required;
+    }
+
+    void CommandListResourceStateTracker::verifyQueueTransition(ResourceStates before, ResourceStates after, bool isTexture, const std::string& debugName) const
+    {
+        if (m_Queue == CommandQueue::Graphics)
+            return;
+
+        const ResourceStates graphicsStates = ResourceStates::PixelShaderResource | ResourceStates::VertexBuffer | ResourceStates::IndexBuffer
+            | ResourceStates::RenderTarget | ResourceStates::DepthWrite | ResourceStates::DepthRead | ResourceStates::StreamOut
+            | ResourceStates::ResolveDest | ResourceStates::ResolveSource | ResourceStates::Present | ResourceStates::ShadingRateSurface;
+        if (((before | after) & graphicsStates) == 0)
+            return;
+
+        std::stringstream ss;
+        ss << "A command list for a " << (m_Queue == CommandQueue::Compute ? "compute" : "copy") << " queue can't move "
+            << (isTexture ? "texture " : "buffer ") << utils::DebugNameToString(debugName) << " from state 0x" << std::hex << uint32_t(before)
+            << " to 0x" << uint32_t(after) << ": one of them belongs to the graphics queue. Give the resource an initial state both queues have.";
+        m_MessageCallback->message(MessageSeverity::Error, ss.str().c_str());
+    }
+
     void CommandListResourceStateTracker::setEnableUavBarriersForTexture(TextureStateExtension* texture, bool enableBarriers)
     {
         TextureState* tracking = getTextureStateTracking(texture, true);
@@ -185,7 +214,7 @@ namespace nvrhi
         {
             // We're requiring state for the entire texture, and it's been tracked as entire texture too
 
-            bool transitionNecessary = tracking->state != state;
+            bool transitionNecessary = needsTransition(tracking->state, state);
             bool uavNecessary = ((state & ResourceStates::UnorderedAccess) != 0)
                 && (tracking->enableUavBarriers || !tracking->firstUavBarrierPlaced);
 
@@ -199,7 +228,11 @@ namespace nvrhi
                 m_TextureBarriers.push_back(barrier);
             }
 
-            tracking->state = state;
+            if (transitionNecessary)
+            {
+                verifyQueueTransition(tracking->state, state, true, texture->descRef.debugName);
+                tracking->state = state;
+            }
 
             if (uavNecessary && !transitionNecessary)
             {
@@ -239,7 +272,7 @@ namespace nvrhi
                         m_MessageCallback->message(MessageSeverity::Error, ss.str().c_str());
                     }
                     
-                    bool transitionNecessary = priorState != state;
+                    bool transitionNecessary = needsTransition(priorState, state);
                     bool uavNecessary = ((state & ResourceStates::UnorderedAccess) != 0)
                         && !anyUavBarrier && (tracking->enableUavBarriers || !tracking->firstUavBarrierPlaced);
 
@@ -255,7 +288,11 @@ namespace nvrhi
                         m_TextureBarriers.push_back(barrier);
                     }
 
-                    tracking->subresourceStates[subresourceIndex] = state;
+                    if (transitionNecessary)
+                    {
+                        verifyQueueTransition(priorState, state, true, texture->descRef.debugName);
+                        tracking->subresourceStates[subresourceIndex] = state;
+                    }
 
                     if (uavNecessary && !transitionNecessary)
                     {
@@ -296,12 +333,14 @@ namespace nvrhi
             m_MessageCallback->message(MessageSeverity::Error, ss.str().c_str());
         }
 
-        bool transitionNecessary = tracking->state != state;
+        bool transitionNecessary = needsTransition(tracking->state, state);
         bool uavNecessary = ((state & ResourceStates::UnorderedAccess) != 0)
             && (tracking->enableUavBarriers || !tracking->firstUavBarrierPlaced);
 
         if (transitionNecessary)
         {
+            verifyQueueTransition(tracking->state, state, false, buffer->descRef.debugName);
+
             // See if this buffer is already used for a different purpose in this batch.
             // If it is, combine the state bits.
             // Example: same buffer used as index and vertex buffer, or as SRV and indirect arguments.
@@ -330,7 +369,8 @@ namespace nvrhi
             tracking->firstUavBarrierPlaced = true;
         }
     
-        tracking->state = state;
+        if (transitionNecessary)
+            tracking->state = state;
     }
 
     void CommandListResourceStateTracker::keepBufferInitialStates()

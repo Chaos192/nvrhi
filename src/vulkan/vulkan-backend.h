@@ -178,11 +178,25 @@ namespace nvrhi::vulkan
         IMessageCallback* messageCallback = nullptr;
         bool logBufferLifetime = false;
         bool descriptorBindingUniformBufferUpdateAfterBind = false;
+        // (Draxor fork) The queue families of the device's queues, when there is more than one: buffers, and textures that
+        // are no render target or depth buffer, are created for concurrent use by all of them (setQueueSharing), so work on
+        // the compute queue shares them with the graphics queue without ownership transfers.
+        std::vector<uint32_t> queueFamilies;
 #ifdef NVRHI_WITH_RTXMU
         std::unique_ptr<rtxmu::VkAccelStructManager> rtxMemUtil;
         std::unique_ptr<RtxMuResources> rtxMuResources;
 #endif
         vk::DescriptorSetLayout emptyDescriptorSetLayout;
+
+        template<typename CreateInfo>
+        void setQueueSharing(CreateInfo& info) const
+        {
+            if (queueFamilies.size() < 2)
+                return;
+            info.setSharingMode(vk::SharingMode::eConcurrent);
+            info.setQueueFamilyIndexCount(uint32_t(queueFamilies.size()));
+            info.setPQueueFamilyIndices(queueFamilies.data());
+        }
 
         void nameVKObject(const void* handle, const vk::ObjectType objtype,
             const vk::DebugReportObjectTypeEXT objtypeEXT, const char* name) const;

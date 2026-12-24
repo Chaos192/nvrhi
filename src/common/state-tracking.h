@@ -87,8 +87,9 @@ namespace nvrhi
     class CommandListResourceStateTracker
     {
     public:
-        explicit CommandListResourceStateTracker(IMessageCallback* messageCallback)
+        explicit CommandListResourceStateTracker(IMessageCallback* messageCallback, CommandQueue queue = CommandQueue::Graphics)
             : m_MessageCallback(messageCallback)
+            , m_Queue(queue)
         { }
 
         // ICommandList-like interface
@@ -120,6 +121,15 @@ namespace nvrhi
 
     private:
         IMessageCallback* m_MessageCallback;
+        CommandQueue m_Queue;
+
+        // (Draxor fork) Whether a resource in `current` must change state to be used as `required`. A resource every shader
+        // stage can read stays as it is for a use by some of them. On a compute or copy queue that holds for every state
+        // that only reads: the graphics queue may be reading the resource at the same time, and a barrier there can't name
+        // a pixel shader's state.
+        [[nodiscard]] bool needsTransition(ResourceStates current, ResourceStates required) const;
+        // Reports a transition the command list's queue can't make (to or from a state only the graphics queue has)
+        void verifyQueueTransition(ResourceStates before, ResourceStates after, bool isTexture, const std::string& debugName) const;
 
         std::unordered_map<TextureStateExtension*, std::unique_ptr<TextureState>> m_TextureStates;
         std::unordered_map<BufferStateExtension*, std::unique_ptr<BufferState>> m_BufferStates;
