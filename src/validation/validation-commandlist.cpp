@@ -1168,6 +1168,17 @@ namespace nvrhi::validation
                 && (ops.loadOp == LoadOp::Load || ops.storeOp == StoreOp::Store))
                 warning("beginExplicitRenderPass: colour attachment " + std::to_string(i)
                     + " is transient: load it with Clear or DontCare and store it with DontCare");
+            if (ops.resolveTexture && fb.colorAttachments[i].valid())
+            {
+                const TextureDesc& samples = fb.colorAttachments[i].texture->getDesc();
+                const TextureDesc& resolved = ops.resolveTexture->getDesc();
+                if (samples.sampleCount < 2 || resolved.sampleCount != 1 || !resolved.isRenderTarget || samples.format != resolved.format
+                    || samples.width != resolved.width || samples.height != resolved.height)
+                    error("beginExplicitRenderPass: colour attachment " + std::to_string(i) + " can only be resolved from a multisampled "
+                        "texture into a render target with one sample a pixel, the same format and the same size");
+                if (!m_Device->queryFeatureSupport(Feature::RenderPassResolve))
+                    error("beginExplicitRenderPass: resolveTexture needs Feature::RenderPassResolve; call resolveTexture after the pass");
+            }
         }
         if (fb.depthAttachment.valid() && fb.depthAttachment.texture->getDesc().isTransient
             && (desc.depthAttachment.loadOp == LoadOp::Load || desc.depthAttachment.storeOp == StoreOp::Store))

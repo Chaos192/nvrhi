@@ -577,7 +577,14 @@ namespace nvrhi::vulkan
 
         // The attachments into their states now: no barrier may come inside the pass
         if (m_EnableAutomaticBarriers)
+        {
             setResourceStatesForFramebuffer(framebuffer);
+            for (const RenderPassAttachment& ops : desc.colorAttachments)
+            {
+                if (ops.resolveTexture)
+                    requireTextureState(ops.resolveTexture, ops.resolveSubresources, ResourceStates::RenderTarget);
+            }
+        }
         commitBarriers();
 
         // The framebuffer's attachments with this pass's load / store ops and clear values
@@ -590,6 +597,20 @@ namespace nvrhi::vulkan
                 .setLoadOp(convertLoadOp(ops.loadOp))
                 .setStoreOp(convertStoreOp(ops.storeOp))
                 .setClearValue(vk::ClearValue(vk::ClearColorValue(std::array<float, 4>{ c.r, c.g, c.b, c.a })));
+
+            if (ops.resolveTexture)
+            {
+                Texture* resolve = checked_cast<Texture*>(ops.resolveTexture);
+                const TextureSubresourceSet subresources = ops.resolveSubresources.resolve(resolve->desc, true);
+                const TextureDimension dimension = getDimensionForFramebuffer(resolve->desc.dimension, subresources.numArraySlices > 1);
+                const FormatInfo& formatInfo = getFormatInfo(resolve->desc.format);
+                colorAttachments[i]
+                    .setResolveMode(formatInfo.kind == FormatKind::Integer ? vk::ResolveModeFlagBits::eSampleZero : vk::ResolveModeFlagBits::eAverage)
+                    .setResolveImageView(resolve->getSubresourceView(subresources, dimension, framebuffer->framebufferInfo.colorFormats[i],
+                        vk::ImageUsageFlagBits::eColorAttachment).view)
+                    .setResolveImageLayout(vk::ImageLayout::eColorAttachmentOptimal);
+                m_CurrentCmdBuf->referencedResources.push_back(ops.resolveTexture);
+            }
         }
         const vk::ClearValue depthStencilClear(vk::ClearDepthStencilValue(desc.depthAttachment.clearDepth, desc.depthAttachment.clearStencil));
         vk::RenderingAttachmentInfo depthAttachment = framebuffer->depthAttachment;
@@ -614,7 +635,7 @@ namespace nvrhi::vulkan
             .setPStencilAttachment(stencilAttachment.imageView ? &stencilAttachment : nullptr);
 
         if (m_Context.renderPassCache)
-            m_Context.renderPassCache->begin(m_CurrentCmdBuf->cmdBuf, framebuffer, renderingInfo);
+            m_Context.renderPassCache->begin(m_CurrentCmdBuf->cmdBuf, framebuffer, renderingInfo, &desc);
         else
             m_CurrentCmdBuf->cmdBuf.beginRendering(renderingInfo);
         m_CurrentCmdBuf->referencedResources.push_back(framebuffer);
@@ -625,8 +646,8 @@ namespace nvrhi::vulkan
         m_InExplicitRenderPass = true;
         m_ExplicitPassDiscards = (depthAttachment.imageView && desc.depthAttachment.storeOp == StoreOp::DontCare)
             || (stencilAttachment.imageView && desc.stencilStoreOp == StoreOp::DontCare);
-        for (size_t i = 0; i < colorAttachments.size() && i < desc.colorAttachments.size(); i++)
-            m_ExplicitPassDiscards = m_ExplicitPassDiscards || desc.colorAttachments[i].storeOp == StoreOp::DontCare;
+        for (size_t i = 0; i < colorAttachments.size() && i < desc.colorAttachments.size(); i++) // (a resolve happens once, as this pass ends)
+            m_ExplicitPassDiscards = m_ExplicitPassDiscards || desc.colorAttachments[i].storeOp == StoreOp::DontCare || desc.colorAttachments[i].resolveTexture;
     }
 
     void CommandList::endExplicitRenderPass()
@@ -647,7 +668,8 @@ namespace nvrhi::vulkan
         {
             m_Context.error("An operation that can't be recorded inside a render pass (a copy, clear, dispatch, query, a "
                 "barrier or another framebuffer) ended the explicit render pass begun by beginExplicitRenderPass, which stores "
-                "attachments with DontCare: they are undefined from here. Record it before beginExplicitRenderPass or after "
+                "attachments with DontCare or resolves them: they are undefined from here, and what is drawn next isn't "
+                "resolved. Record it before beginExplicitRenderPass or after "
                 "endExplicitRenderPass.");
         }
         m_InExplicitRenderPass = false;

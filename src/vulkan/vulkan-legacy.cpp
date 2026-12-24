@@ -138,10 +138,11 @@ namespace nvrhi::vulkan
         return renderPass;
     }
 
-    void RenderPassCache::begin(vk::CommandBuffer cmdBuf, Framebuffer* framebuffer, const vk::RenderingInfo& info)
+    void RenderPassCache::begin(vk::CommandBuffer cmdBuf, Framebuffer* framebuffer, const vk::RenderingInfo& info, const RenderPassDesc* desc)
     {
         Key key = makeKey(framebuffer->framebufferInfo);
         std::array<vk::ImageView, c_MaxRenderTargets> resolveViews;
+        std::array<TextureHandle, c_MaxRenderTargets> resolveTextures;
         static_vector<vk::ImageView, c_MaxRenderTargets * 2 + 1> views;
         static_vector<vk::ClearValue, c_MaxRenderTargets * 2 + 1> clearValues;
         for (uint32_t i = 0; i < info.colorAttachmentCount; i++)
@@ -158,6 +159,8 @@ namespace nvrhi::vulkan
                 continue;
             key[Key_ColorOps + i] |= uint32_t(attachment.resolveMode) << 16;
             resolveViews[i] = attachment.resolveImageView;
+            if (desc && i < desc->colorAttachments.size())
+                resolveTextures[i] = desc->colorAttachments[i].resolveTexture;
             views.push_back(attachment.resolveImageView);
             clearValues.push_back(vk::ClearValue());
         }
@@ -197,7 +200,7 @@ namespace nvrhi::vulkan
                 if (res != vk::Result::eSuccess)
                     m_Context.error(std::string("Failed to create a framebuffer, VkResult = ") + resultToString(VkResult(res)));
                 framebuffer->renderPassCache = this;
-                framebuffer->legacyPasses.push_back({ key, resolveViews, renderPass, nativeFramebuffer });
+                framebuffer->legacyPasses.push_back({ key, resolveViews, std::move(resolveTextures), renderPass, nativeFramebuffer });
             }
         }
 

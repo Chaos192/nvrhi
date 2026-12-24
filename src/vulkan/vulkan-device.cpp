@@ -469,6 +469,8 @@ namespace nvrhi::vulkan
             return true;
         case Feature::HeapDirectlyIndexed:
             return m_Context.extensions.EXT_mutable_descriptor_type;
+        case Feature::RenderPassResolve: // (Draxor fork) dynamic rendering resolves everywhere it exists
+            return true;
         case Feature::CooperativeVectorInferencing:
             return m_Context.extensions.NV_cooperative_vector && m_Context.coopVecFeatures.cooperativeVector;
         case Feature::CooperativeVectorTraining:

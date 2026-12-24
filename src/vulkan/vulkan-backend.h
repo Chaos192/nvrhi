@@ -134,8 +134,8 @@ namespace nvrhi::vulkan
 
         // A pass compatible with every one that draws into attachments of these formats: what a pipeline is made with
         vk::RenderPass getForPipeline(const FramebufferInfo& info);
-        // vkCmdBeginRenderPass for what vkCmdBeginRendering would be given
-        void begin(vk::CommandBuffer cmdBuf, Framebuffer* framebuffer, const vk::RenderingInfo& info);
+        // vkCmdBeginRenderPass for what vkCmdBeginRendering would be given (an explicit pass' textures to resolve into: `desc`)
+        void begin(vk::CommandBuffer cmdBuf, Framebuffer* framebuffer, const vk::RenderingInfo& info, const RenderPassDesc* desc = nullptr);
         void release(Framebuffer& framebuffer);
 
     private:
@@ -819,6 +819,7 @@ namespace nvrhi::vulkan
         {
             RenderPassCache::Key key;
             std::array<vk::ImageView, c_MaxRenderTargets> resolveViews;
+            std::array<TextureHandle, c_MaxRenderTargets> resolveTextures; // (whose the views are)
             vk::RenderPass renderPass;
             vk::Framebuffer framebuffer;
         };

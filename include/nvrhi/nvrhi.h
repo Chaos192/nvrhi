@@ -164,6 +164,9 @@ namespace nvrhi
 // ICommandList::beginExplicitRenderPass / endExplicitRenderPass, RenderPassDesc, TextureDesc::isTransient.
 // 2 since the fork moved onto upstream's dynamic rendering (1 named them beginRenderPass / endRenderPass).
 #define NVRHI_HAS_EXPLICIT_RENDER_PASSES 2
+// (Draxor fork, mobile) RenderPassAttachment::resolveTexture: an explicit pass averages a multisampled attachment into a
+// texture as it ends, where Feature::RenderPassResolve is there
+#define NVRHI_HAS_RESOLVE_ATTACHMENTS 1
     enum class Format : uint8_t
     {
         UNKNOWN,
@@ -1456,11 +1459,19 @@ namespace nvrhi
         float clearDepth = 1.f;     // LoadOp::Clear of the depth attachment
         uint8_t clearStencil = 0;   // RenderPassDesc::stencilLoadOp Clear
 
+        // A multisampled colour attachment averaged into this texture (one sample a pixel, the same format and size) as
+        // the pass ends: on a tile-based GPU inside the tile, so the samples themselves never go to memory (StoreOp::DontCare).
+        // Integer formats take the first sample. Only where Feature::RenderPassResolve is supported; elsewhere store the
+        // samples and call resolveTexture after the pass.
+        ITexture* resolveTexture = nullptr;
+        TextureSubresourceSet resolveSubresources = TextureSubresourceSet(0, 1, 0, 1);
+
         constexpr RenderPassAttachment& setLoadOp(LoadOp value) { loadOp = value; return *this; }
         constexpr RenderPassAttachment& setStoreOp(StoreOp value) { storeOp = value; return *this; }
         RenderPassAttachment& setClearColor(const Color& value) { loadOp = LoadOp::Clear; clearColor = value; return *this; }
         constexpr RenderPassAttachment& setClearDepth(float value) { loadOp = LoadOp::Clear; clearDepth = value; return *this; }
         constexpr RenderPassAttachment& setClearStencil(uint8_t value) { clearStencil = value; return *this; }
+        RenderPassAttachment& setResolveTexture(ITexture* value, TextureSubresourceSet subresources = TextureSubresourceSet(0, 1, 0, 1)) { resolveTexture = value; resolveSubresources = subresources; return *this; }
     };
 
     struct RenderPassDesc
@@ -3274,6 +3285,7 @@ namespace nvrhi
         CooperativeVectorInferencing,
         CooperativeVectorTraining,
         EnhancedBarriers, // DX12 only feature
+        RenderPassResolve, // (Draxor fork) RenderPassAttachment::resolveTexture: Vulkan
     };
 
     enum class MessageSeverity : uint8_t
