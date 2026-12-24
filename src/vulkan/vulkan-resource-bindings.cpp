@@ -54,6 +54,7 @@ namespace nvrhi::vulkan
         case ResourceType::StructuredBuffer_SRV:
         case ResourceType::RawBuffer_SRV:
         case ResourceType::RayTracingAccelStruct:
+        case ResourceType::InputAttachment: // (Draxor fork)
             return bindingOffsets.shaderResource;
 
         case ResourceType::Texture_UAV:
@@ -103,7 +104,7 @@ namespace nvrhi::vulkan
                 .setBinding(bindingLocation)
                 .setDescriptorCount(descriptorCount)
                 .setDescriptorType(descriptorType)
-                .setStageFlags(shaderStageFlags);
+                .setStageFlags(binding.type == ResourceType::InputAttachment ? vk::ShaderStageFlagBits::eFragment : shaderStageFlags); // (Draxor fork: the one stage that reads them)
 
             vulkanLayoutBindings.push_back(descriptorSetLayoutBinding);
         }
@@ -432,6 +433,27 @@ namespace nvrhi::vulkan
                     verifyPermanentResourceState(texture->permanentState,
                         ResourceStates::ShaderResource,
                         true, texture->desc.debugName, m_Context.messageCallback);
+            }
+
+            break;
+
+            case ResourceType::InputAttachment: // (Draxor fork)
+            {
+                // (no transition of its own: the pass it is an attachment of has it in this layout, ResourceStates::TileRead)
+                const auto texture = checked_cast<Texture *>(binding.resourceHandle);
+                const auto subresource = binding.subresources.resolve(texture->desc, true);
+                auto& view = texture->getSubresourceView(subresource, binding.dimension, binding.format, vk::ImageUsageFlagBits::eInputAttachment);
+
+                auto& imageInfo = descriptorImageInfo.emplace_back();
+                imageInfo = vk::DescriptorImageInfo()
+                    .setImageView(view.view)
+                    .setImageLayout(vk::ImageLayout::eGeneral);
+
+                generateWriteDescriptorData(
+                    registerOffset + binding.slot,
+                    binding.arrayElement,
+                    descriptorType,
+                    &imageInfo, nullptr, nullptr);
             }
 
             break;

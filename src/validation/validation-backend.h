@@ -277,6 +277,7 @@ namespace nvrhi::validation
         void commitBarriers() override;
         void beginExplicitRenderPass(IFramebuffer* framebuffer, const RenderPassDesc& desc) override; // (Draxor fork)
         void endExplicitRenderPass() override;
+        void tileReadBarrier() override; // (Draxor fork)
         
         ResourceStates getTextureSubresourceState(ITexture* texture, ArraySlice arraySlice, MipLevel mipLevel) override;
         ResourceStates getBufferState(IBuffer* buffer) override;

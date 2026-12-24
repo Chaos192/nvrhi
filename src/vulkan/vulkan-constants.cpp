@@ -331,6 +331,10 @@ namespace nvrhi::vulkan
             vk::PipelineStageFlagBits2::eConvertCooperativeVectorMatrixNV,
             vk::AccessFlagBits2::eTransferWrite,
             vk::ImageLayout::eUndefined },
+        { ResourceStates::TileRead, // (Draxor fork)
+            vk::PipelineStageFlagBits2::eColorAttachmentOutput | vk::PipelineStageFlagBits2::eFragmentShader,
+            vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite | vk::AccessFlagBits2::eInputAttachmentRead,
+            vk::ImageLayout::eGeneral },
     };
 
     ResourceStateMapping convertResourceState(ResourceStates state, bool isImage)
@@ -858,6 +862,9 @@ namespace nvrhi::vulkan
 
         case ResourceType::Texture_UAV:
             return vk::DescriptorType::eStorageImage;
+
+        case ResourceType::InputAttachment: // (Draxor fork)
+            return vk::DescriptorType::eInputAttachment;
 
         case ResourceType::TypedBuffer_SRV:
             return vk::DescriptorType::eUniformTexelBuffer;

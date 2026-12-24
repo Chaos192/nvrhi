@@ -27,6 +27,7 @@ namespace nvrhi::vulkan
             Key_DepthOps,
             Key_StencilOps,
             Key_DepthLayout,
+            Key_TileReads, // FramebufferInfo::tileReadMask
             Key_Count
         };
         static_assert(size_t(Key_Count) == std::tuple_size_v<RenderPassCache::Key>);
@@ -39,7 +40,8 @@ namespace nvrhi::vulkan
         vk::AttachmentLoadOp unpackLoadOp(uint32_t ops) { return vk::AttachmentLoadOp(ops & 0xff); }
         vk::AttachmentStoreOp unpackStoreOp(uint32_t ops) { return vk::AttachmentStoreOp((ops >> 8) & 0xff); }
 
-        // The attachments' formats and samples: all that a pipeline's compatibility with a pass depends on
+        // The attachments' formats and samples, and which are read on the tile: all that a pipeline's compatibility with a
+        // pass depends on
         RenderPassCache::Key makeKey(const FramebufferInfo& info)
         {
             RenderPassCache::Key key{};
@@ -53,6 +55,7 @@ namespace nvrhi::vulkan
             key[Key_DepthFormat] = uint32_t(convertFormat(info.depthFormat));
             key[Key_DepthOps] = key[Key_StencilOps] = defaultOps;
             key[Key_DepthLayout] = uint32_t(vk::ImageLayout::eDepthStencilAttachmentOptimal);
+            key[Key_TileReads] = info.tileReadMask;
             return key;
         }
     }
@@ -79,6 +82,8 @@ namespace nvrhi::vulkan
         static_vector<vk::AttachmentDescription, c_MaxRenderTargets * 2 + 1> attachments;
         std::array<vk::AttachmentReference, c_MaxRenderTargets> colorRefs;
         std::array<vk::AttachmentReference, c_MaxRenderTargets> resolveRefs;
+        std::array<vk::AttachmentReference, c_MaxRenderTargets> inputRefs;
+        const uint32_t tileReads = key[Key_TileReads];
         bool anyResolve = false;
 
         // The attachments are in their layouts before the pass and stay in them: NVRHI's barriers do the transitions
@@ -98,9 +103,13 @@ namespace nvrhi::vulkan
         const uint32_t noOps = packOps(vk::AttachmentLoadOp::eDontCare, vk::AttachmentStoreOp::eDontCare);
         for (uint32_t i = 0; i < numColors; i++)
         {
-            colorRefs[i] = resolveRefs[i] = vk::AttachmentReference(VK_ATTACHMENT_UNUSED, vk::ImageLayout::eUndefined);
+            colorRefs[i] = resolveRefs[i] = inputRefs[i] = vk::AttachmentReference(VK_ATTACHMENT_UNUSED, vk::ImageLayout::eUndefined);
+            const bool tileRead = (tileReads & (1u << i)) != 0;
             if (key[Key_ColorFormats + i] != uint32_t(vk::Format::eUndefined))
-                colorRefs[i] = addAttachment(key[Key_ColorFormats + i], samples, key[Key_ColorOps + i], noOps, vk::ImageLayout::eColorAttachmentOptimal);
+                colorRefs[i] = addAttachment(key[Key_ColorFormats + i], samples, key[Key_ColorOps + i], noOps,
+                    tileRead ? vk::ImageLayout::eGeneral : vk::ImageLayout::eColorAttachmentOptimal);
+            if (tileRead)
+                inputRefs[i] = colorRefs[i]; // (input attachment i is colour attachment i, as with dynamic rendering)
         }
         for (uint32_t i = 0; i < numColors; i++)
         {
@@ -117,15 +126,28 @@ namespace nvrhi::vulkan
 
         const auto subpass = vk::SubpassDescription()
             .setPipelineBindPoint(vk::PipelineBindPoint::eGraphics)
+            .setInputAttachmentCount(tileReads ? numColors : 0)
+            .setPInputAttachments(tileReads ? inputRefs.data() : nullptr)
             .setColorAttachmentCount(numColors)
             .setPColorAttachments(colorRefs.data())
             .setPResolveAttachments(anyResolve ? resolveRefs.data() : nullptr)
             .setPDepthStencilAttachment(hasDepth ? &depthRef : nullptr);
+        // What CommandList::tileReadBarrier waits for
+        const auto tileReadDependency = vk::SubpassDependency()
+            .setSrcSubpass(0)
+            .setDstSubpass(0)
+            .setSrcStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput)
+            .setSrcAccessMask(vk::AccessFlagBits::eColorAttachmentWrite)
+            .setDstStageMask(vk::PipelineStageFlagBits::eFragmentShader)
+            .setDstAccessMask(vk::AccessFlagBits::eInputAttachmentRead)
+            .setDependencyFlags(vk::DependencyFlagBits::eByRegion);
         const auto passInfo = vk::RenderPassCreateInfo()
             .setAttachmentCount(uint32_t(attachments.size()))
             .setPAttachments(attachments.data())
             .setSubpassCount(1)
-            .setPSubpasses(&subpass);
+            .setPSubpasses(&subpass)
+            .setDependencyCount(tileReads ? 1 : 0)
+            .setPDependencies(tileReads ? &tileReadDependency : nullptr);
 
         vk::RenderPass renderPass;
         const vk::Result res = m_Context.device.createRenderPass(&passInfo, m_Context.allocationCallbacks, &renderPass);

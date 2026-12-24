@@ -814,6 +814,25 @@ namespace nvrhi::validation
             }
         }
 
+        for (const FramebufferAttachment& attachment : desc.colorAttachments) // (Draxor fork)
+        {
+            if (!attachment.isTileRead)
+                continue;
+            if (!m_Device->queryFeatureSupport(Feature::TileReads))
+            {
+                error("A framebuffer attachment with isTileRead needs Feature::TileReads");
+                return nullptr;
+            }
+            if (attachment.valid() && !attachment.texture->getDesc().isInputAttachment)
+            {
+                std::stringstream ss;
+                ss << "Texture " << utils::DebugNameToString(attachment.texture->getDesc().debugName)
+                    << " is an attachment with isTileRead: it must be created with isInputAttachment = true";
+                error(ss.str());
+                return nullptr;
+            }
+        }
+
         return m_Device->createFramebuffer(desc);
     }
 
@@ -827,6 +846,7 @@ namespace nvrhi::validation
         case ResourceType::StructuredBuffer_SRV:
         case ResourceType::RawBuffer_SRV:
         case ResourceType::RayTracingAccelStruct:
+        case ResourceType::InputAttachment: // (Draxor fork)
             location.type = GraphicsResourceType::SRV;
             bindings.rangeSRV.add(location.slot);
             break;
@@ -1603,6 +1623,7 @@ namespace nvrhi::validation
 
         case ResourceType::Texture_SRV:
         case ResourceType::Texture_UAV:
+        case ResourceType::InputAttachment: // (Draxor fork)
         {
             ITexture* texture = checked_cast<ITexture*>(binding.resourceHandle);
 
@@ -1632,6 +1653,13 @@ namespace nvrhi::validation
             {
                 errorStream << "Texture " << utils::DebugNameToString(desc.debugName)
                     << " cannot be used as a UAV because it does not have the isUAV flag set." << std::endl;
+                return false;
+            }
+
+            if ((binding.type == ResourceType::InputAttachment) && !desc.isInputAttachment) // (Draxor fork)
+            {
+                errorStream << "Texture " << utils::DebugNameToString(desc.debugName)
+                    << " cannot be used as an input attachment because it does not have the isInputAttachment flag set." << std::endl;
                 return false;
             }
 

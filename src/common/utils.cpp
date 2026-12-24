@@ -244,6 +244,7 @@ namespace nvrhi::utils
         case ResourceType::Sampler:                 return "Sampler";
         case ResourceType::RayTracingAccelStruct:   return "RayTracingAccelStruct";
         case ResourceType::PushConstants:           return "PushConstants";
+        case ResourceType::InputAttachment:         return "InputAttachment";
         case ResourceType::Count:
         default:                                    return "<INVALID>";
         }

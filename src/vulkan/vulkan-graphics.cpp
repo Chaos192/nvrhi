@@ -76,7 +76,7 @@ namespace nvrhi::vulkan
             vk::RenderingAttachmentInfo& attachmentInfo = fb->colorAttachments.emplace_back();
             attachmentInfo = vk::RenderingAttachmentInfo()
                 .setImageView(view.view)
-                .setImageLayout(vk::ImageLayout::eColorAttachmentOptimal)
+                .setImageLayout(rt.isTileRead ? vk::ImageLayout::eGeneral : vk::ImageLayout::eColorAttachmentOptimal) // (isTileRead: Draxor fork)
                 .setLoadOp(vk::AttachmentLoadOp::eLoad)
                 .setStoreOp(vk::AttachmentStoreOp::eStore);
 
@@ -648,6 +648,37 @@ namespace nvrhi::vulkan
             || (stencilAttachment.imageView && desc.stencilStoreOp == StoreOp::DontCare);
         for (size_t i = 0; i < colorAttachments.size() && i < desc.colorAttachments.size(); i++) // (a resolve happens once, as this pass ends)
             m_ExplicitPassDiscards = m_ExplicitPassDiscards || desc.colorAttachments[i].storeOp == StoreOp::DontCare || desc.colorAttachments[i].resolveTexture;
+    }
+
+    void CommandList::tileReadBarrier()
+    {
+        if (!m_InExplicitRenderPass)
+        {
+            m_Context.error("tileReadBarrier: only inside an explicit render pass (beginExplicitRenderPass)");
+            return;
+        }
+
+        // By region: a pixel waits for its own colour only, so the tile isn't written out. (A VkRenderPass declares this
+        // same dependency on itself: RenderPassCache)
+        if (m_Context.synchronization2)
+        {
+            const auto barrier = vk::MemoryBarrier2()
+                .setSrcStageMask(vk::PipelineStageFlagBits2::eColorAttachmentOutput)
+                .setSrcAccessMask(vk::AccessFlagBits2::eColorAttachmentWrite)
+                .setDstStageMask(vk::PipelineStageFlagBits2::eFragmentShader)
+                .setDstAccessMask(vk::AccessFlagBits2::eInputAttachmentRead);
+            m_CurrentCmdBuf->cmdBuf.pipelineBarrier2(vk::DependencyInfo()
+                .setDependencyFlags(vk::DependencyFlagBits::eByRegion)
+                .setMemoryBarriers(barrier));
+        }
+        else
+        {
+            const auto barrier = vk::MemoryBarrier()
+                .setSrcAccessMask(vk::AccessFlagBits::eColorAttachmentWrite)
+                .setDstAccessMask(vk::AccessFlagBits::eInputAttachmentRead);
+            m_CurrentCmdBuf->cmdBuf.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput,
+                vk::PipelineStageFlagBits::eFragmentShader, vk::DependencyFlagBits::eByRegion, barrier, {}, {});
+        }
     }
 
     void CommandList::endExplicitRenderPass()

@@ -127,7 +127,7 @@ namespace nvrhi::vulkan
     {
     public:
         // The formats and samples of a pass' attachments and what it does with them
-        using Key = std::array<uint32_t, c_MaxRenderTargets * 2 + 5>;
+        using Key = std::array<uint32_t, c_MaxRenderTargets * 2 + 6>;
 
         explicit RenderPassCache(const VulkanContext& context) : m_Context(context) { }
         ~RenderPassCache();
@@ -204,6 +204,7 @@ namespace nvrhi::vulkan
             bool NV_ray_tracing_invocation_reorder = false;
             bool NV_cluster_acceleration_structure = false;
             bool EXT_mutable_descriptor_type = false;
+            bool KHR_dynamic_rendering_local_read = false; // (Draxor fork)
             bool EXT_debug_utils = false;
             bool NV_cooperative_vector = false;
             bool NV_ray_tracing_linear_swept_spheres = false;
@@ -1414,6 +1415,7 @@ namespace nvrhi::vulkan
 
         void beginExplicitRenderPass(IFramebuffer* framebuffer, const RenderPassDesc& desc) override; // (Draxor fork)
         void endExplicitRenderPass() override;
+        void tileReadBarrier() override; // (Draxor fork)
 
         ResourceStates getTextureSubresourceState(ITexture* texture, ArraySlice arraySlice, MipLevel mipLevel) override;
         ResourceStates getBufferState(IBuffer* buffer) override;

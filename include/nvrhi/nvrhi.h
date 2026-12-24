@@ -167,6 +167,10 @@ namespace nvrhi
 // (Draxor fork, mobile) RenderPassAttachment::resolveTexture: an explicit pass averages a multisampled attachment into a
 // texture as it ends, where Feature::RenderPassResolve is there
 #define NVRHI_HAS_RESOLVE_ATTACHMENTS 1
+// (Draxor fork, mobile) A draw reads what the pass it is in has drawn at its pixel, on the tile (HLSL's SubpassInput):
+// FramebufferAttachment::isTileRead, TextureDesc::isInputAttachment, ResourceType::InputAttachment,
+// ICommandList::tileReadBarrier, where Feature::TileReads is there
+#define NVRHI_HAS_TILE_READS 1
     enum class Format : uint8_t
     {
         UNKNOWN,
@@ -406,6 +410,7 @@ namespace nvrhi
         OpacityMicromapBuildInput   = 0x00800000,
         ConvertCoopVecMatrixInput   = 0x01000000,
         ConvertCoopVecMatrixOutput  = 0x02000000,
+        TileRead                    = 0x04000000,   // (Draxor fork) a colour attachment with isTileRead: drawn into and read in its pass
     };
 
     NVRHI_ENUM_CLASS_FLAG_OPERATORS(ResourceStates)
@@ -564,6 +569,10 @@ namespace nvrhi
         // load it with LoadOp::Clear or DontCare and store it with StoreOp::DontCare. Ignored by D3D11 / D3D12.
         bool isTransient = false;
 
+        // (Draxor fork) Can be a colour attachment with FramebufferAttachment::isTileRead, and bound as
+        // ResourceType::InputAttachment. Needs Feature::TileReads.
+        bool isInputAttachment = false;
+
         constexpr TextureDesc& setWidth(uint32_t value) { width = value; return *this; }
         constexpr TextureDesc& setHeight(uint32_t value) { height = value; return *this; }
         constexpr TextureDesc& setDepth(uint32_t value) { depth = value; return *this; }
@@ -585,6 +594,7 @@ namespace nvrhi
         constexpr TextureDesc& setKeepInitialState(bool value) { keepInitialState = value; return *this; }
         constexpr TextureDesc& setSharedResourceFlags(SharedResourceFlags value) { sharedResourceFlags = value; return *this; }
         constexpr TextureDesc& setIsTransient(bool value) { isTransient = value; return *this; } // (Draxor fork)
+        constexpr TextureDesc& setIsInputAttachment(bool value) { isInputAttachment = value; return *this; } // (Draxor fork)
         
         // Equivalent to .setInitialState(_initialState).setKeepInitialState(true)
         constexpr TextureDesc& enableAutomaticStateTracking(ResourceStates _initialState)
@@ -1406,6 +1416,12 @@ namespace nvrhi
         TextureSubresourceSet subresources = TextureSubresourceSet(0, 1, 0, 1);
         Format format = Format::UNKNOWN;
         bool isReadOnly = false;
+
+        // (Draxor fork) A colour attachment that draws of the pass read at their own pixel, as well as draw into: HLSL's
+        // SubpassInput with vk::input_attachment_index(this attachment's index), bound as ResourceType::InputAttachment.
+        // Needs Feature::TileReads and a texture with isInputAttachment. After the draws whose results are read, and before
+        // the one that reads them, call ICommandList::tileReadBarrier; the draw that reads masks its writes to it off.
+        bool isTileRead = false;
         
         constexpr FramebufferAttachment& setTexture(ITexture* t) { texture = t; return *this; }
         constexpr FramebufferAttachment& setSubresources(TextureSubresourceSet value) { subresources = value; return *this; }
@@ -1414,6 +1430,7 @@ namespace nvrhi
         constexpr FramebufferAttachment& setMipLevel(MipLevel level) { subresources.baseMipLevel = level; subresources.numMipLevels = 1; return *this; }
         constexpr FramebufferAttachment& setFormat(Format f) { format = f; return *this; }
         constexpr FramebufferAttachment& setReadOnly(bool ro) { isReadOnly = ro; return *this; }
+        constexpr FramebufferAttachment& setTileRead(bool value) { isTileRead = value; return *this; } // (Draxor fork)
 
         [[nodiscard]] bool valid() const { return texture != nullptr; }
     };
@@ -1496,6 +1513,7 @@ namespace nvrhi
         Format depthFormat = Format::UNKNOWN;
         uint32_t sampleCount = 1;
         uint32_t sampleQuality = 0;
+        uint32_t tileReadMask = 0; // (Draxor fork) a bit for each colour attachment with isTileRead
 
         FramebufferInfo() = default;
         NVRHI_API FramebufferInfo(const FramebufferDesc& desc);
@@ -1505,7 +1523,8 @@ namespace nvrhi
             return formatsEqual(colorFormats, other.colorFormats)
                 && depthFormat == other.depthFormat
                 && sampleCount == other.sampleCount
-                && sampleQuality == other.sampleQuality;
+                && sampleQuality == other.sampleQuality
+                && tileReadMask == other.tileReadMask;
         }
         bool operator!=(const FramebufferInfo& other) const { return !(*this == other); }
 
@@ -1513,6 +1532,7 @@ namespace nvrhi
         FramebufferInfo& setDepthFormat(Format format) { depthFormat = format; return *this; }
         FramebufferInfo& setSampleCount(uint32_t count) { sampleCount = count; return *this; }
         FramebufferInfo& setSampleQuality(uint32_t quality) { sampleQuality = quality; return *this; }
+        FramebufferInfo& setTileReadMask(uint32_t mask) { tileReadMask = mask; return *this; } // (Draxor fork)
 
     private:
         static bool formatsEqual(const static_vector<Format, c_MaxRenderTargets>& a, const static_vector<Format, c_MaxRenderTargets>& b)
@@ -2085,6 +2105,7 @@ namespace nvrhi
         RayTracingAccelStruct,
         PushConstants,
         SamplerFeedbackTexture_UAV,
+        InputAttachment, // (Draxor fork) HLSL's SubpassInput: FramebufferAttachment::isTileRead (Vulkan, pixel shaders)
 
         Count
     };
@@ -2137,6 +2158,7 @@ namespace nvrhi
         NVRHI_BINDING_LAYOUT_ITEM_INITIALIZER(Sampler)
         NVRHI_BINDING_LAYOUT_ITEM_INITIALIZER(RayTracingAccelStruct)
         NVRHI_BINDING_LAYOUT_ITEM_INITIALIZER(SamplerFeedbackTexture_UAV)
+        NVRHI_BINDING_LAYOUT_ITEM_INITIALIZER(InputAttachment)
 
         static BindingLayoutItem PushConstants(const uint32_t slot, const size_t size)
         {
@@ -2352,6 +2374,15 @@ namespace nvrhi
             result.unused = 0;
             result.overrideComponentMapping = packComponentMapping(overrideComponentMapping);
             result.unused2 = 0;
+            return result;
+        }
+
+        // (Draxor fork) The colour attachment itself, with the mip and slice the framebuffer has
+        static BindingSetItem InputAttachment(uint32_t slot, ITexture* texture, Format format = Format::UNKNOWN,
+            TextureSubresourceSet subresources = TextureSubresourceSet(0, 1, 0, 1))
+        {
+            BindingSetItem result = Texture_SRV(slot, texture, format, subresources);
+            result.type = ResourceType::InputAttachment;
             return result;
         }
 
@@ -3286,6 +3317,7 @@ namespace nvrhi
         CooperativeVectorTraining,
         EnhancedBarriers, // DX12 only feature
         RenderPassResolve, // (Draxor fork) RenderPassAttachment::resolveTexture: Vulkan
+        TileReads, // (Draxor fork) FramebufferAttachment::isTileRead: Vulkan, with VK_KHR_dynamic_rendering_local_read or without dynamic rendering
     };
 
     enum class MessageSeverity : uint8_t
@@ -3828,6 +3860,10 @@ namespace nvrhi
 
         // (Draxor fork) Ends the pass beginExplicitRenderPass began (nothing when something ended it already).
         virtual void endExplicitRenderPass() { }
+
+        // (Draxor fork) Inside an explicit render pass: what was drawn into the attachments with isTileRead can be read by
+        // the draws from here on, each at its own pixel. The pass goes on.
+        virtual void tileReadBarrier() { }
 
         // Enables or disables the placement of UAV barriers for the given texture (DX12/VK) or all resources (DX11)
         // between draw or dispatch calls. Disabling UAV barriers may improve performance in cases when the same

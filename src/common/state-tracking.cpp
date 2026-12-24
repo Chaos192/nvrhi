@@ -66,7 +66,8 @@ namespace nvrhi
 
         const ResourceStates graphicsStates = ResourceStates::PixelShaderResource | ResourceStates::VertexBuffer | ResourceStates::IndexBuffer
             | ResourceStates::RenderTarget | ResourceStates::DepthWrite | ResourceStates::DepthRead | ResourceStates::StreamOut
-            | ResourceStates::ResolveDest | ResourceStates::ResolveSource | ResourceStates::Present | ResourceStates::ShadingRateSurface;
+            | ResourceStates::ResolveDest | ResourceStates::ResolveSource | ResourceStates::Present | ResourceStates::ShadingRateSurface
+            | ResourceStates::TileRead;
         if (((before | after) & graphicsStates) == 0)
             return;
 

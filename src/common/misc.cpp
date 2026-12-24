@@ -146,6 +146,7 @@ namespace nvrhi
         {
             const FramebufferAttachment& attachment = desc.colorAttachments[i];
             colorFormats.push_back(attachment.format == Format::UNKNOWN && attachment.texture ? attachment.texture->getDesc().format : attachment.format);
+            tileReadMask |= attachment.isTileRead ? 1u << i : 0u; // (Draxor fork)
         }
 
         if (desc.depthAttachment.valid())
@@ -191,7 +192,7 @@ namespace nvrhi
         for (const auto& attachment : desc.colorAttachments)
         {
             setTextureState(attachment.texture, attachment.subresources,
-                ResourceStates::RenderTarget);
+                attachment.isTileRead ? ResourceStates::TileRead : ResourceStates::RenderTarget); // (isTileRead: Draxor fork)
         }
 
         if (desc.depthAttachment.valid())

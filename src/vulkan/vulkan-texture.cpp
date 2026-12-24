@@ -107,7 +107,8 @@ namespace nvrhi::vulkan
         if (d.isTransient)
         {
             return vk::ImageUsageFlagBits::eTransientAttachment | ((formatInfo.hasDepth || formatInfo.hasStencil)
-                ? vk::ImageUsageFlagBits::eDepthStencilAttachment : vk::ImageUsageFlagBits::eColorAttachment);
+                ? vk::ImageUsageFlagBits::eDepthStencilAttachment : vk::ImageUsageFlagBits::eColorAttachment)
+                | (d.isInputAttachment ? vk::ImageUsageFlagBits::eInputAttachment : vk::ImageUsageFlagBits(0));
         }
         
         vk::ImageUsageFlags ret = vk::ImageUsageFlagBits::eTransferSrc |
@@ -131,6 +132,9 @@ namespace nvrhi::vulkan
 
         if (d.isShadingRateSurface)
             ret |= vk::ImageUsageFlagBits::eFragmentShadingRateAttachmentKHR;
+
+        if (d.isInputAttachment) // (Draxor fork)
+            ret |= vk::ImageUsageFlagBits::eInputAttachment;
 
         return ret;
     }

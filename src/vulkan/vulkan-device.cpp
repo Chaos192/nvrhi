@@ -107,6 +107,7 @@ namespace nvrhi::vulkan
             { VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME, &m_Context.extensions.NV_cooperative_vector },
             { VK_NV_RAY_TRACING_LINEAR_SWEPT_SPHERES_EXTENSION_NAME, &m_Context.extensions.NV_ray_tracing_linear_swept_spheres },
             { VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME, &m_Context.extensions.EXT_depth_clip_enable },
+            { VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME, &m_Context.extensions.KHR_dynamic_rendering_local_read }, // (Draxor fork)
             // This section must be last for trailing commas.
 #if NVRHI_WITH_AFTERMATH
             { VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME, &m_Context.extensions.NV_device_diagnostic_checkpoints },
@@ -469,8 +470,10 @@ namespace nvrhi::vulkan
             return true;
         case Feature::HeapDirectlyIndexed:
             return m_Context.extensions.EXT_mutable_descriptor_type;
-        case Feature::RenderPassResolve: // (Draxor fork) dynamic rendering resolves everywhere it exists
+        case Feature::RenderPassResolve: // (Draxor fork) dynamic rendering and VkRenderPass both do
             return true;
+        case Feature::TileReads: // (Draxor fork) a VkRenderPass has input attachments, dynamic rendering with an extension only
+            return m_Context.renderPassCache || m_Context.extensions.KHR_dynamic_rendering_local_read;
         case Feature::CooperativeVectorInferencing:
             return m_Context.extensions.NV_cooperative_vector && m_Context.coopVecFeatures.cooperativeVector;
         case Feature::CooperativeVectorTraining:

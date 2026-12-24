@@ -1194,6 +1194,14 @@ namespace nvrhi::validation
         m_CommandList->endExplicitRenderPass();
     }
 
+    // (Draxor fork)
+    void CommandListWrapper::tileReadBarrier()
+    {
+        if (!requireOpenState())
+            return;
+        m_CommandList->tileReadBarrier();
+    }
+
     ResourceStates CommandListWrapper::getTextureSubresourceState(ITexture* texture, ArraySlice arraySlice, MipLevel mipLevel)
     {
         if (!requireOpenState())
