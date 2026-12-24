@@ -27,6 +27,9 @@
 #include <nvrhi/common/aftermath.h>
 #include "../common/state-tracking.h"
 #include "../common/versioning.h"
+#include <array>
+#include <deque>
+#include <map>
 #include <mutex>
 #include <list>
 
@@ -117,6 +120,55 @@ namespace nvrhi::vulkan
     };
 #endif
 
+    struct VulkanContext;
+
+    // (Draxor fork) VkRenderPass and VkFramebuffer objects for drivers without dynamic rendering (vulkan-legacy.cpp)
+    class RenderPassCache
+    {
+    public:
+        // The formats and samples of a pass' attachments and what it does with them
+        using Key = std::array<uint32_t, c_MaxRenderTargets * 2 + 5>;
+
+        explicit RenderPassCache(const VulkanContext& context) : m_Context(context) { }
+        ~RenderPassCache();
+
+        // A pass compatible with every one that draws into attachments of these formats: what a pipeline is made with
+        vk::RenderPass getForPipeline(const FramebufferInfo& info);
+        // vkCmdBeginRenderPass for what vkCmdBeginRendering would be given
+        void begin(vk::CommandBuffer cmdBuf, Framebuffer* framebuffer, const vk::RenderingInfo& info);
+        void release(Framebuffer& framebuffer);
+
+    private:
+        const VulkanContext& m_Context;
+        std::mutex m_Mutex;
+        std::map<Key, vk::RenderPass> m_RenderPasses;
+
+        vk::RenderPass getOrCreate(const Key& key);
+    };
+
+    // (Draxor fork) vkCmdPipelineBarrier for what vkCmdPipelineBarrier2 would be given (no global memory barriers)
+    void legacyPipelineBarrier(vk::CommandBuffer cmdBuf, const vk::DependencyInfo& info);
+
+    // (Draxor fork) A queue's submissions on a driver without timeline semaphores: a fence each
+    class SubmissionFences
+    {
+    public:
+        explicit SubmissionFences(const VulkanContext& context) : m_Context(context) { }
+        ~SubmissionFences();
+
+        vk::Fence add(uint64_t submissionID);  // the fence to submit it with
+        uint64_t poll();                       // the last submission that finished
+        bool wait(uint64_t submissionID, uint64_t timeout);
+
+    private:
+        const VulkanContext& m_Context;
+        std::mutex m_Mutex;
+        std::deque<std::pair<uint64_t, vk::Fence>> m_InFlight;
+        std::vector<vk::Fence> m_Free;
+        uint64_t m_LastFinished = 0;
+        uint32_t m_Waiters = 0;
+    };
+
     // underlying vulkan context
     struct VulkanContext
     {
@@ -197,6 +249,12 @@ namespace nvrhi::vulkan
             info.setQueueFamilyIndexCount(uint32_t(queueFamilies.size()));
             info.setPQueueFamilyIndices(queueFamilies.data());
         }
+
+        // (Draxor fork) Drivers below Vulkan 1.3 (vulkan-legacy.cpp): DeviceDesc's choices, the same for the device's life.
+        // The cache goes with the context, after the queues: their command buffers may hold the last framebuffers.
+        std::unique_ptr<RenderPassCache> renderPassCache; // null: dynamic rendering
+        bool synchronization2 = true;
+        bool timelineSemaphores = true;
 
         void nameVKObject(const void* handle, const vk::ObjectType objtype,
             const vk::DebugReportObjectTypeEXT objtypeEXT, const char* name) const;
@@ -306,6 +364,7 @@ namespace nvrhi::vulkan
         uint64_t m_LastRecordingID = 0;
         uint64_t m_LastSubmittedID = 0;
         uint64_t m_LastFinishedID = 0;
+        std::unique_ptr<SubmissionFences> m_Fences; // (Draxor fork) in trackingSemaphore's place, without timeline semaphores
 
         // tracks the list of command buffers in flight on this queue
         std::list<TrackedCommandBufferPtr> m_CommandBuffersPool;
@@ -754,6 +813,18 @@ namespace nvrhi::vulkan
         std::vector<ResourceHandle> resources;
 
         bool managed = true;
+
+        // (Draxor fork) Without dynamic rendering: what RenderPassCache::begin made for it (vulkan-legacy.cpp)
+        struct LegacyPass
+        {
+            RenderPassCache::Key key;
+            std::array<vk::ImageView, c_MaxRenderTargets> resolveViews;
+            vk::RenderPass renderPass;
+            vk::Framebuffer framebuffer;
+        };
+        std::vector<LegacyPass> legacyPasses;
+        RenderPassCache* renderPassCache = nullptr;
+        ~Framebuffer() override;
 
         const FramebufferDesc& getDesc() const override { return desc; }
         const FramebufferInfoEx& getFramebufferInfo() const override { return framebufferInfo; }

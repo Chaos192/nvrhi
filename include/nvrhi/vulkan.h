@@ -51,6 +51,9 @@ namespace nvrhi::vulkan
 
     typedef RefCountPtr<IDevice> DeviceHandle;
 
+    // (Draxor fork) DeviceDesc::dynamicRendering, synchronization2 and timelineSemaphores can be off
+#define NVRHI_HAS_VULKAN_1_1_FALLBACKS 1
+
     struct DeviceDesc
     {
         IMessageCallback* errorCB = nullptr;
@@ -93,6 +96,14 @@ namespace nvrhi::vulkan
         // passing it.
         const void* pipelineCacheData = nullptr;
         size_t pipelineCacheDataSize = 0;
+
+        // (Draxor fork) Set to false what this device was created without: drivers below Vulkan 1.3 that lack the
+        // extensions (many Android phones) still run, a little slower. NVRHI_HAS_VULKAN_1_1_FALLBACKS says these exist.
+        // Without...
+        bool dynamicRendering = true;       // VkRenderPass and VkFramebuffer objects, made as they are first needed
+        bool synchronization2 = true;       // vkCmdPipelineBarrier
+        bool timelineSemaphores = true;     // a fence per submission. One queue only: queueWaitForCommandList between two
+                                            // queues is an error, and getQueueSemaphore returns null
     };
 
     NVRHI_API DeviceHandle createDevice(const DeviceDesc& desc);

@@ -39,6 +39,12 @@ namespace nvrhi::vulkan
         , m_QueueFamilyIndex(queueFamilyIndex)
         , m_LifetimeTracker(context, this)
     {
+        if (!context.timelineSemaphores) // (Draxor fork)
+        {
+            m_Fences = std::make_unique<SubmissionFences>(context);
+            return;
+        }
+
         auto semaphoreTypeInfo = vk::SemaphoreTypeCreateInfo()
             .setSemaphoreType(vk::SemaphoreType::eTimeline);
 
@@ -169,8 +175,11 @@ namespace nvrhi::vulkan
             }
         }
         
-        m_SignalSemaphores.push_back(trackingSemaphore);
-        m_SignalSemaphoreValues.push_back(submissionID);
+        if (!m_Fences) // (Draxor fork)
+        {
+            m_SignalSemaphores.push_back(trackingSemaphore);
+            m_SignalSemaphoreValues.push_back(submissionID);
+        }
 
         auto timelineSemaphoreInfo = vk::TimelineSemaphoreSubmitInfo()
             .setSignalSemaphoreValueCount(uint32_t(m_SignalSemaphoreValues.size()))
@@ -183,7 +192,7 @@ namespace nvrhi::vulkan
         }
 
         auto submitInfo = vk::SubmitInfo()
-            .setPNext(&timelineSemaphoreInfo)
+            .setPNext(m_Fences ? nullptr : &timelineSemaphoreInfo) // (Draxor fork: with fences every semaphore is a binary one)
             .setCommandBufferCount(uint32_t(numCmd))
             .setPCommandBuffers(commandBuffers.data())
             .setWaitSemaphoreCount(uint32_t(m_WaitSemaphores.size()))
@@ -193,7 +202,7 @@ namespace nvrhi::vulkan
             .setPSignalSemaphores(m_SignalSemaphores.empty() ? nullptr : m_SignalSemaphores.data());
 
         try {
-            m_Queue.submit(submitInfo);
+            m_Queue.submit(submitInfo, m_Fences ? m_Fences->add(submissionID) : vk::Fence());
         }
         catch (vk::DeviceLostError&)
         {
@@ -310,7 +319,7 @@ namespace nvrhi::vulkan
 
     uint64_t Queue::updateLastFinishedID()
     {
-        m_LastFinishedID = m_Context.device.getSemaphoreCounterValue(trackingSemaphore);
+        m_LastFinishedID = m_Fences ? m_Fences->poll() : m_Context.device.getSemaphoreCounterValue(trackingSemaphore);
 
         return m_LastFinishedID;
     }
@@ -411,6 +420,13 @@ namespace nvrhi::vulkan
 
     void Device::queueWaitForCommandList(CommandQueue waitQueueID, CommandQueue executionQueueID, uint64_t instance)
     {
+        if (!m_Context.timelineSemaphores) // (Draxor fork)
+        {
+            if (waitQueueID != executionQueueID)
+                m_Context.error("queueWaitForCommandList: a queue can't wait for another one without timeline semaphores");
+            return; // (a queue's submissions are in order as it is)
+        }
+
         queueWaitForSemaphore(waitQueueID, getQueueSemaphore(executionQueueID), instance);
     }
 
@@ -423,6 +439,9 @@ namespace nvrhi::vulkan
 
     uint64_t Device::queueGetCompletedInstance(CommandQueue queue)
     {
+        if (!m_Context.timelineSemaphores) // (Draxor fork)
+            return m_Queues[uint32_t(queue)]->updateLastFinishedID();
+
         return m_Context.device.getSemaphoreCounterValue(getQueueSemaphore(queue));
     }
 
@@ -446,6 +465,9 @@ namespace nvrhi::vulkan
 
         if (pollCommandList(commandListID))
             return true;
+
+        if (m_Fences) // (Draxor fork)
+            return m_Fences->wait(commandListID, timeout);
 
         std::array<const vk::Semaphore, 1> semaphores = { trackingSemaphore };
         std::array<uint64_t, 1> waitValues = { commandListID };

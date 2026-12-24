@@ -437,6 +437,12 @@ namespace nvrhi::vulkan
         if (pso->desc.shadingRateState.enabled)
             renderingInfo.setPNext(&shadingRateState);
 
+        if (m_Context.renderPassCache) // (Draxor fork) no dynamic rendering
+        {
+            pipelineInfo.setPNext(renderingInfo.pNext);
+            pipelineInfo.setRenderPass(m_Context.renderPassCache->getForPipeline(fbinfo));
+        }
+
         auto tessellationState = vk::PipelineTessellationStateCreateInfo();
 
         if (desc.primType == PrimitiveType::PatchList)
@@ -513,7 +519,10 @@ namespace nvrhi::vulkan
             .setPDepthAttachment(framebuffer->depthAttachment.imageView ? &framebuffer->depthAttachment : nullptr)
             .setPStencilAttachment(framebuffer->stencilAttachment.imageView ? &framebuffer->stencilAttachment : nullptr);
         
-        m_CurrentCmdBuf->cmdBuf.beginRendering(renderingInfo);
+        if (m_Context.renderPassCache) // (Draxor fork)
+            m_Context.renderPassCache->begin(m_CurrentCmdBuf->cmdBuf, framebuffer, renderingInfo);
+        else
+            m_CurrentCmdBuf->cmdBuf.beginRendering(renderingInfo);
         m_CurrentCmdBuf->referencedResources.push_back(framebuffer);
     }
 
@@ -524,7 +533,10 @@ namespace nvrhi::vulkan
 
         if (m_CurrentGraphicsState.framebuffer || m_CurrentMeshletState.framebuffer)
         {
-            m_CurrentCmdBuf->cmdBuf.endRendering();
+            if (m_Context.renderPassCache) // (Draxor fork)
+                m_CurrentCmdBuf->cmdBuf.endRenderPass();
+            else
+                m_CurrentCmdBuf->cmdBuf.endRendering();
             m_CurrentGraphicsState.framebuffer = nullptr;
             m_CurrentMeshletState.framebuffer = nullptr;
         }
@@ -601,7 +613,10 @@ namespace nvrhi::vulkan
             .setPDepthAttachment(depthAttachment.imageView ? &depthAttachment : nullptr)
             .setPStencilAttachment(stencilAttachment.imageView ? &stencilAttachment : nullptr);
 
-        m_CurrentCmdBuf->cmdBuf.beginRendering(renderingInfo);
+        if (m_Context.renderPassCache)
+            m_Context.renderPassCache->begin(m_CurrentCmdBuf->cmdBuf, framebuffer, renderingInfo);
+        else
+            m_CurrentCmdBuf->cmdBuf.beginRendering(renderingInfo);
         m_CurrentCmdBuf->referencedResources.push_back(framebuffer);
 
         // setGraphicsState / setMeshletState with this framebuffer draw into this pass

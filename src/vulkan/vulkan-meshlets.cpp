@@ -187,6 +187,12 @@ namespace nvrhi::vulkan
             .setBasePipelineHandle(nullptr)
             .setBasePipelineIndex(-1);
 
+        if (m_Context.renderPassCache) // (Draxor fork) no dynamic rendering
+        {
+            pipelineInfo.setPNext(nullptr);
+            pipelineInfo.setRenderPass(m_Context.renderPassCache->getForPipeline(fbinfo));
+        }
+
         res = m_Context.device.createGraphicsPipelines(m_Context.pipelineCache,
                                                      1, &pipelineInfo,
                                                      m_Context.allocationCallbacks,

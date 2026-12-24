@@ -56,6 +56,12 @@ namespace nvrhi::vulkan
         , m_Allocator(m_Context)
         , m_TimerQueryAllocator(desc.maxTimerQueries, true)
     {
+        // (Draxor fork) before the queues, which ask
+        if (!desc.dynamicRendering)
+            m_Context.renderPassCache = std::make_unique<RenderPassCache>(m_Context);
+        m_Context.synchronization2 = desc.synchronization2;
+        m_Context.timelineSemaphores = desc.timelineSemaphores;
+
         if (desc.graphicsQueue)
         {
             m_Queues[uint32_t(CommandQueue::Graphics)] = std::make_unique<Queue>(m_Context,
@@ -421,6 +427,8 @@ namespace nvrhi::vulkan
         case Feature::Meshlets:
             return m_Context.extensions.EXT_mesh_shader;
         case Feature::VariableRateShading:
+            if (m_Context.renderPassCache)
+                return false; // (Draxor fork) a render pass object made with vkCreateRenderPass takes no shading rate image
             if (pInfo)
             {
                 if (infoSize == sizeof(VariableRateShadingFeatureInfo))

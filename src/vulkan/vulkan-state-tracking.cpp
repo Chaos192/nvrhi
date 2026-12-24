@@ -259,7 +259,10 @@ namespace nvrhi::vulkan
             vk::DependencyInfo dep_info;
             dep_info.setImageMemoryBarriers(imageBarriers);
 
-            m_CurrentCmdBuf->cmdBuf.pipelineBarrier2(dep_info);
+            if (m_Context.synchronization2)
+                m_CurrentCmdBuf->cmdBuf.pipelineBarrier2(dep_info);
+            else // (Draxor fork)
+                legacyPipelineBarrier(m_CurrentCmdBuf->cmdBuf, dep_info);
         }
 
         imageBarriers.clear();
@@ -288,7 +291,10 @@ namespace nvrhi::vulkan
             vk::DependencyInfo dep_info;
             dep_info.setBufferMemoryBarriers(bufferBarriers);
 
-            m_CurrentCmdBuf->cmdBuf.pipelineBarrier2(dep_info);
+            if (m_Context.synchronization2)
+                m_CurrentCmdBuf->cmdBuf.pipelineBarrier2(dep_info);
+            else // (Draxor fork)
+                legacyPipelineBarrier(m_CurrentCmdBuf->cmdBuf, dep_info);
         }
         bufferBarriers.clear();
 

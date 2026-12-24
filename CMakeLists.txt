@@ -289,6 +289,7 @@ set(src_vk
     src/vulkan/vulkan-constants.cpp
     src/vulkan/vulkan-device.cpp
     src/vulkan/vulkan-graphics.cpp
+    src/vulkan/vulkan-legacy.cpp
     src/vulkan/vulkan-meshlets.cpp
     src/vulkan/vulkan-queries.cpp
     src/vulkan/vulkan-queue.cpp
