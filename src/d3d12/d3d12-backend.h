@@ -226,6 +226,9 @@ namespace nvrhi::d3d12
 
         // The cache does not own the RS objects, so store weak references
         std::unordered_map<size_t, RootSignature*> rootsigCache;
+        // (Draxor fork) Guards rootsigCache: pipelines are created on several threads, and a root signature leaves the
+        // cache on the thread that releases its last pipeline
+        std::mutex rootsigCacheMutex;
 
         explicit DeviceResources(const Context& context, const DeviceDesc& desc);
 

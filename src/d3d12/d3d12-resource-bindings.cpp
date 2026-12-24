@@ -805,13 +805,22 @@ namespace nvrhi::d3d12
         
         hash_combine(hash, allowInputLayout ? 1u : 0u);
         
+        std::lock_guard<std::mutex> lock(m_Resources.rootsigCacheMutex); // (Draxor fork)
+
         // Get a cached RS and AddRef it (if it exists)
-        RefCountPtr<RootSignature> rootsig = m_Resources.rootsigCache[hash];
+        // (Draxor fork) One whose last reference another thread has just released is on its way out: its destructor waits
+        // for the lock to take it out of the cache. AddRef gives 1 then, and it is replaced here, not used.
+        RefCountPtr<RootSignature> rootsig;
+        const auto cached = m_Resources.rootsigCache.find(hash);
+        if (cached != m_Resources.rootsigCache.end() && cached->second->AddRef() > 1)
+            rootsig.Attach(cached->second);
 
         if (!rootsig)
         {
             // Does not exist - build a new one, take ownership
             rootsig = checked_cast<RootSignature*>(buildRootSignature(pipelineLayouts, allowInputLayout, false).Get());
+            if (!rootsig)
+                return nullptr;
             rootsig->hash = hash;
 
             m_Resources.rootsigCache[hash] = rootsig;
@@ -824,8 +833,11 @@ namespace nvrhi::d3d12
     RootSignature::~RootSignature()
     {
         // Remove the root signature from the cache
+        // (Draxor fork) unless the entry is another one's: one built after this one was released, or built by the
+        // application (buildRootSignature: not in the cache, hash 0)
+        std::lock_guard<std::mutex> lock(m_Resources.rootsigCacheMutex);
         const auto it = m_Resources.rootsigCache.find(hash);
-        if (it != m_Resources.rootsigCache.end())
+        if (it != m_Resources.rootsigCache.end() && it->second == this)
             m_Resources.rootsigCache.erase(it);
     }
 

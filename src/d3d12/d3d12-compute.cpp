@@ -90,6 +90,8 @@ namespace nvrhi::d3d12
     ComputePipelineHandle Device::createComputePipeline(const ComputePipelineDesc& desc)
     {
         RefCountPtr<RootSignature> pRS = getRootSignature(desc.bindingLayouts, false);
+        if (!pRS)
+            return nullptr; // (Draxor fork) the reason was reported by buildRootSignature
         RefCountPtr<ID3D12PipelineState> pPSO = createPipelineState(desc, pRS);
 
         if (pPSO == nullptr)
