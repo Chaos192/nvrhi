@@ -102,6 +102,8 @@ namespace nvrhi::vulkan
         {
             for (size_t i = 0; i < newBindings.size(); i++)
             {
+                if (!newBindings[i]) // (Draxor fork) A set the pipeline doesn't use: bindBindingSets leaves a hole for it
+                    continue;
                 if (newBindings[i]->getDesc() == nullptr) // Ignore bindless sets
                     continue;
 
