@@ -59,6 +59,13 @@ namespace nvrhi
         return (current & ~readStates) != 0 || (current & required) != required;
     }
 
+    ResourceStates CommandListResourceStateTracker::getStateForQueue(ResourceStates required) const
+    {
+        if (m_Queue != CommandQueue::Compute || (required & ResourceStates::NonPixelShaderResource) == 0)
+            return required;
+        return required & ~ResourceStates::PixelShaderResource;
+    }
+
     void CommandListResourceStateTracker::verifyQueueTransition(ResourceStates before, ResourceStates after, bool isTexture, const std::string& debugName) const
     {
         if (m_Queue == CommandQueue::Graphics)
@@ -146,7 +153,7 @@ namespace nvrhi
             permanent = false;
         }
 
-        requireTextureState(texture, subresources, stateBits);
+        requireExactTextureState(texture, subresources, stateBits);
 
         if (permanent)
         {
@@ -157,7 +164,7 @@ namespace nvrhi
 
     void CommandListResourceStateTracker::setPermanentBufferState(BufferStateExtension* buffer, ResourceStates stateBits)
     {
-        requireBufferState(buffer, stateBits);
+        requireExactBufferState(buffer, stateBits);
 
         m_PermanentBufferStates.push_back(std::make_pair(buffer, stateBits));
     }
@@ -191,6 +198,11 @@ namespace nvrhi
     }
     
     void CommandListResourceStateTracker::requireTextureState(TextureStateExtension* texture, TextureSubresourceSet subresources, ResourceStates state)
+    {
+        requireExactTextureState(texture, subresources, getStateForQueue(state));
+    }
+
+    void CommandListResourceStateTracker::requireExactTextureState(TextureStateExtension* texture, TextureSubresourceSet subresources, ResourceStates state)
     {
         if (texture->permanentState != 0)
         {
@@ -307,6 +319,11 @@ namespace nvrhi
 
     void CommandListResourceStateTracker::requireBufferState(BufferStateExtension* buffer, ResourceStates state)
     {
+        requireExactBufferState(buffer, getStateForQueue(state));
+    }
+
+    void CommandListResourceStateTracker::requireExactBufferState(BufferStateExtension* buffer, ResourceStates state)
+    {
         if (buffer->descRef.isVolatile)
             return;
 
@@ -383,7 +400,7 @@ namespace nvrhi
                 !buffer->descRef.isVolatile &&
                 !tracking->permanentTransition)
             {
-                requireBufferState(buffer, buffer->descRef.initialState);
+                requireExactBufferState(buffer, buffer->descRef.initialState);
             }
         }
     }
@@ -396,7 +413,7 @@ namespace nvrhi
                 !texture->permanentState && 
                 !tracking->permanentTransition)
             {
-                requireTextureState(texture, AllSubresources, texture->descRef.initialState);
+                requireExactTextureState(texture, AllSubresources, texture->descRef.initialState);
             }
         }
     }

@@ -128,6 +128,13 @@ namespace nvrhi
         // that only reads: the graphics queue may be reading the resource at the same time, and a barrier there can't name
         // a pixel shader's state.
         [[nodiscard]] bool needsTransition(ResourceStates current, ResourceStates required) const;
+        // (Draxor fork) What a shader's read asks for on this command list's queue. A binding layout that any stage may use asks for
+        // the pixel shader's state too, which a compute queue doesn't have: there it is the other shaders' state alone.
+        // Nothing changes on a graphics queue, nor on a copy queue, where no shader reads (its copies ask for CopySource).
+        [[nodiscard]] ResourceStates getStateForQueue(ResourceStates required) const;
+        // ... and the state just as it is named: a resource goes back to its initial state, or into its permanent one
+        void requireExactTextureState(TextureStateExtension* texture, TextureSubresourceSet subresources, ResourceStates state);
+        void requireExactBufferState(BufferStateExtension* buffer, ResourceStates state);
         // Reports a transition the command list's queue can't make (to or from a state only the graphics queue has)
         void verifyQueueTransition(ResourceStates before, ResourceStates after, bool isTexture, const std::string& debugName) const;
 
