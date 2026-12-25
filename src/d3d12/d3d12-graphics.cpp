@@ -21,6 +21,7 @@
 */
 
 #include "d3d12-backend.h"
+#include "d3d12-pipeline-library.h" // (Draxor fork)
 
 #include <nvrhi/common/misc.h>
 #include <sstream>
@@ -41,58 +42,6 @@ namespace nvrhi::d3d12
         }
     }
     
-
-    namespace
-    {
-        // FNV-1a, for pipeline library keys
-        struct PipelineKeyHasher
-        {
-            uint64_t value = 14695981039346656037ull;
-            void add(const void* data, size_t size)
-            {
-                const uint8_t* bytes = static_cast<const uint8_t*>(data);
-                for (size_t i = 0; i < size; i++)
-                    value = (value ^ bytes[i]) * 1099511628211ull;
-            }
-            template<typename T> void addValue(const T& v) { add(&v, sizeof(v)); }
-            void addBytecode(const D3D12_SHADER_BYTECODE& bytecode)
-            {
-                addValue(bytecode.BytecodeLength);
-                if (bytecode.pShaderBytecode)
-                    add(bytecode.pShaderBytecode, bytecode.BytecodeLength);
-            }
-            std::wstring key(wchar_t kind) const
-            {
-                wchar_t text[20];
-                swprintf(text, 20, L"%c%016llx", kind, (unsigned long long)value);
-                return text;
-            }
-        };
-
-        // A pipeline state from the library (DeviceDesc::pPipelineLibrary), or created and stored into it
-        template<typename Desc, typename Load, typename Create>
-        RefCountPtr<ID3D12PipelineState> loadOrCreatePipelineState(const Context& context, const std::wstring& key, const Desc& desc, Load load, Create create)
-        {
-            RefCountPtr<ID3D12PipelineState> pipelineState;
-            if (context.pipelineLibrary)
-            {
-                std::lock_guard<std::mutex> lock(*context.pipelineLibraryMutex);
-                if (SUCCEEDED(load(context.pipelineLibrary.Get(), key.c_str(), &desc, IID_PPV_ARGS(&pipelineState))))
-                    return pipelineState;
-            }
-
-            if (FAILED(create(&desc, IID_PPV_ARGS(&pipelineState))))
-                return nullptr;
-
-            if (context.pipelineLibrary)
-            {
-                std::lock_guard<std::mutex> lock(*context.pipelineLibraryMutex);
-                context.pipelineLibrary->StorePipeline(key.c_str(), pipelineState); // E_INVALIDARG if another thread stored it first
-            }
-            return pipelineState;
-        }
-    }
-
     RefCountPtr<ID3D12PipelineState> Device::createPipelineState(const GraphicsPipelineDesc & state, RootSignature* pRS, const FramebufferInfo& fbinfo) const
     {
         if (state.renderState.singlePassStereo.enabled && !m_SinglePassStereoSupported)
@@ -221,23 +170,20 @@ namespace nvrhi::d3d12
         }
 #endif
 
+        // (Draxor fork) From DeviceDesc::pPipelineLibrary when it has it
         PipelineKeyHasher key;
         key.addValue(pRS->blobHash);
-        key.addBytecode(desc.VS); key.addBytecode(desc.HS); key.addBytecode(desc.DS); key.addBytecode(desc.GS); key.addBytecode(desc.PS);
-        key.addValue(desc.BlendState); key.addValue(desc.SampleMask); key.addValue(desc.RasterizerState); key.addValue(desc.DepthStencilState);
-        for (UINT i = 0; i < desc.InputLayout.NumElements; i++)
-        {
-            const D3D12_INPUT_ELEMENT_DESC& element = desc.InputLayout.pInputElementDescs[i];
-            key.add(element.SemanticName, strlen(element.SemanticName));
-            key.addValue(element.SemanticIndex); key.addValue(element.Format); key.addValue(element.InputSlot);
-            key.addValue(element.AlignedByteOffset); key.addValue(element.InputSlotClass); key.addValue(element.InstanceDataStepRate);
-        }
-        key.addValue(desc.PrimitiveTopologyType); key.addValue(desc.NumRenderTargets); key.addValue(desc.RTVFormats);
-        key.addValue(desc.DSVFormat); key.addValue(desc.SampleDesc);
+        key.addBytecode(desc.VS).addBytecode(desc.HS).addBytecode(desc.DS).addBytecode(desc.GS).addBytecode(desc.PS);
+        key.addBlendState(desc.BlendState).addValue(desc.SampleMask).addValue(desc.RasterizerState);
+        key.addDepthStencilState(desc.DepthStencilState).addInputLayout(desc.InputLayout);
+        key.addValue(desc.IBStripCutValue).addValue(desc.PrimitiveTopologyType).addValue(desc.NumRenderTargets);
+        key.addValue(desc.RTVFormats).addValue(desc.DSVFormat).addValue(desc.SampleDesc).addValue(desc.Flags);
 
         pipelineState = loadOrCreatePipelineState(m_Context, key.key(L'G'), desc,
-            [](ID3D12PipelineLibrary* library, LPCWSTR name, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* d, REFIID riid, void** out) { return library->LoadGraphicsPipeline(name, d, riid, out); },
-            [this](const D3D12_GRAPHICS_PIPELINE_STATE_DESC* d, REFIID riid, void** out) { return m_Context.device->CreateGraphicsPipelineState(d, riid, out); });
+            [](ID3D12PipelineLibrary* library, LPCWSTR name, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* d, REFIID riid, void** out)
+                { return library->LoadGraphicsPipeline(name, d, riid, out); },
+            [this](const D3D12_GRAPHICS_PIPELINE_STATE_DESC* d, REFIID riid, void** out)
+                { return m_Context.device->CreateGraphicsPipelineState(d, riid, out); });
 
         if (!pipelineState)
         {
@@ -248,14 +194,21 @@ namespace nvrhi::d3d12
         return pipelineState;
     }
 
-    
-    GraphicsPipelineHandle Device::createGraphicsPipeline(const GraphicsPipelineDesc& desc, IFramebuffer* fb)
+    GraphicsPipelineHandle Device::createGraphicsPipeline(const GraphicsPipelineDesc& desc, FramebufferInfo const& fbinfo)
     {
         RefCountPtr<RootSignature> pRS = getRootSignature(desc.bindingLayouts, desc.inputLayout != nullptr);
 
-        RefCountPtr<ID3D12PipelineState> pPSO = createPipelineState(desc, pRS, fb->getFramebufferInfo());
+        RefCountPtr<ID3D12PipelineState> pPSO = createPipelineState(desc, pRS, fbinfo);
 
-        return createHandleForNativeGraphicsPipeline(pRS, pPSO, desc, fb->getFramebufferInfo());
+        return createHandleForNativeGraphicsPipeline(pRS, pPSO, desc, fbinfo);
+    }
+    
+    GraphicsPipelineHandle Device::createGraphicsPipeline(const GraphicsPipelineDesc& desc, IFramebuffer* fb)
+    {
+        if (!fb)
+            return nullptr;
+            
+        return createGraphicsPipeline(desc, fb->getFramebufferInfo());
     }
 
     nvrhi::GraphicsPipelineHandle Device::createHandleForNativeGraphicsPipeline(IRootSignature* rootSignature, ID3D12PipelineState* pipelineState, const GraphicsPipelineDesc& desc, const FramebufferInfo& framebufferInfo)
@@ -339,12 +292,7 @@ namespace nvrhi::d3d12
     }
     
     void CommandList::bindFramebuffer(Framebuffer *fb)
-    {
-        if (m_EnableAutomaticBarriers)
-        {
-            setResourceStatesForFramebuffer(fb);
-        }
-        
+    {   
         static_vector<D3D12_CPU_DESCRIPTOR_HANDLE, 16> RTVs;
         for (uint32_t rtIndex = 0; rtIndex < fb->RTVs.size(); rtIndex++)
         {
@@ -369,6 +317,7 @@ namespace nvrhi::d3d12
 
         const bool updatePipeline = !m_CurrentGraphicsStateValid || m_CurrentGraphicsState.pipeline != state.pipeline;
         const bool updateIndirectParams = !m_CurrentGraphicsStateValid || m_CurrentGraphicsState.indirectParams != state.indirectParams;
+        const bool updateIndirectCountBuffer = !m_CurrentGraphicsStateValid || m_CurrentGraphicsState.indirectCountBuffer != state.indirectCountBuffer;
 
         const bool updateViewports = !m_CurrentGraphicsStateValid ||
             arraysAreDifferent(m_CurrentGraphicsState.viewport.viewports, state.viewport.viewports) ||
@@ -417,8 +366,16 @@ namespace nvrhi::d3d12
             bindFramebuffer(framebuffer);
             m_Instance->referencedResources.push_back(framebuffer);
         }
+        
+        if (m_EnableAutomaticBarriers && framebuffer && (m_BindingStatesDirty || updateFramebuffer))
+        {
+            setResourceStatesForFramebuffer(framebuffer);
+        }
 
-        setGraphicsBindings(state.bindings, bindingUpdateMask, state.indirectParams, updateIndirectParams, pso->rootSignature);
+        setGraphicsBindings(state.bindings, bindingUpdateMask,
+            state.indirectParams, updateIndirectParams,
+            state.indirectCountBuffer, updateIndirectCountBuffer,
+            pso->rootSignature);
 
         if (updateIndexBuffer)
         {
@@ -427,11 +384,6 @@ namespace nvrhi::d3d12
             if (state.indexBuffer.buffer)
             {
                 Buffer* buffer = checked_cast<Buffer*>(state.indexBuffer.buffer);
-
-                if (m_EnableAutomaticBarriers)
-                {
-                    requireBufferState(buffer, ResourceStates::IndexBuffer);
-                }
 
                 IBV.Format = getDxgiFormatMapping(state.indexBuffer.format).srvFormat;
                 IBV.SizeInBytes = (UINT)(buffer->desc.byteSize - state.indexBuffer.offset);
@@ -443,6 +395,13 @@ namespace nvrhi::d3d12
             m_ActiveCommandList->commandList->IASetIndexBuffer(&IBV);
         }
 
+        if (m_EnableAutomaticBarriers && state.indexBuffer.buffer && (m_BindingStatesDirty || updateIndexBuffer))
+        {
+            Buffer* buffer = checked_cast<Buffer*>(state.indexBuffer.buffer);
+
+            requireBufferState(buffer, ResourceStates::IndexBuffer);
+        }
+
         if (updateVertexBuffers)
         {
             D3D12_VERTEX_BUFFER_VIEW VBVs[c_MaxVertexAttributes] = {};
@@ -452,11 +411,6 @@ namespace nvrhi::d3d12
             for (const VertexBufferBinding& binding : state.vertexBuffers)
             {
                 Buffer* buffer = checked_cast<Buffer*>(binding.buffer);
-
-                if (m_EnableAutomaticBarriers)
-                {
-                    requireBufferState(buffer, ResourceStates::VertexBuffer);
-                }
 
                 // This is tested by the validation layer, skip invalid slots here if VL is not used.
                 if (binding.slot >= c_MaxVertexAttributes)
@@ -482,16 +436,25 @@ namespace nvrhi::d3d12
             m_ActiveCommandList->commandList->IASetVertexBuffers(0, maxVbIndex + 1, VBVs);
         }
 
+        if (m_EnableAutomaticBarriers && !state.vertexBuffers.empty() && (m_BindingStatesDirty || updateVertexBuffers))
+        {
+            for (const VertexBufferBinding& binding : state.vertexBuffers)
+            {
+                Buffer* buffer = checked_cast<Buffer*>(binding.buffer);
+
+                requireBufferState(buffer, ResourceStates::VertexBuffer);
+            }
+        }
+
         if (updateShadingRate || updateFramebuffer)
         {
-            auto framebufferDesc = framebuffer->getDesc();
+            const auto& framebufferDesc = framebuffer->getDesc();
             bool shouldEnableVariableRateShading = framebufferDesc.shadingRateAttachment.valid() && state.shadingRateState.enabled;
             bool variableRateShadingCurrentlyEnabled = m_CurrentGraphicsStateValid
                 && m_CurrentGraphicsState.framebuffer->getDesc().shadingRateAttachment.valid() && m_CurrentGraphicsState.shadingRateState.enabled;
 
             if (shouldEnableVariableRateShading)
             {
-                setTextureState(framebufferDesc.shadingRateAttachment.texture, nvrhi::TextureSubresourceSet(0, 1, 0, 1), nvrhi::ResourceStates::ShadingRateSurface);
                 Texture* texture = checked_cast<Texture*>(framebufferDesc.shadingRateAttachment.texture);
                 m_ActiveCommandList->commandList6->RSSetShadingRateImage(texture->resource);
             }
@@ -560,6 +523,7 @@ namespace nvrhi::d3d12
         m_CurrentRayTracingStateValid = false;
         m_CurrentGraphicsState = state;
         m_CurrentGraphicsState.dynamicStencilRefValue = effectiveStencilRefValue;
+        m_BindingStatesDirty = false;
     }
 
     void CommandList::unbindShadingRateState()
@@ -642,7 +606,26 @@ namespace nvrhi::d3d12
 
         m_ActiveCommandList->commandList->ExecuteIndirect(m_Context.drawIndexedIndirectSignature, drawCount, indirectParams->resource, offsetBytes, nullptr, 0);
     }
-    
+
+    void CommandList::drawIndexedIndirectCount(uint32_t paramOffsetBytes, uint32_t countOffsetBytes, uint32_t maxDrawCount)
+    {
+        Buffer* paramBuffer = checked_cast<Buffer*>(m_CurrentGraphicsState.indirectParams);
+        Buffer* countBuffer = checked_cast<Buffer*>(m_CurrentGraphicsState.indirectCountBuffer);
+        assert(paramBuffer);
+        assert(countBuffer);
+
+        updateGraphicsVolatileBuffers();
+
+        m_ActiveCommandList->commandList->ExecuteIndirect(
+            m_Context.drawIndexedIndirectSignature,
+            maxDrawCount,
+            paramBuffer->resource,
+            paramOffsetBytes,
+            countBuffer->resource,
+            countOffsetBytes
+        );
+    }
+
     DX12_ViewportState convertViewportState(const RasterState& rasterState, const FramebufferInfoEx& framebufferInfo, const ViewportState& vpState)
     {
         DX12_ViewportState ret;

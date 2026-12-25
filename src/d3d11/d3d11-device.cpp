@@ -316,6 +316,13 @@ namespace nvrhi::d3d11
         return nullptr;
     }
 
+    bool Device::queryTopLevelAccelStructPrebuildInfo(const rt::AccelStructDesc&,
+        uint32_t, rt::AccelStructPrebuildInfo&)
+    {
+        utils::NotSupported();
+        return false;
+    }
+
     MemoryRequirements Device::getAccelStructMemoryRequirements(rt::IAccelStruct*)
     {
         utils::NotSupported();
@@ -334,8 +341,15 @@ namespace nvrhi::d3d11
         return false;
     }
 
+    MeshletPipelineHandle Device::createMeshletPipeline(const MeshletPipelineDesc&, FramebufferInfo const&)
+    {
+        utils::NotSupported();
+        return nullptr;
+    }
+
     MeshletPipelineHandle Device::createMeshletPipeline(const MeshletPipelineDesc&, IFramebuffer*)
     {
+        utils::NotSupported();
         return nullptr;
     }
 
@@ -353,6 +367,13 @@ namespace nvrhi::d3d11
         waitEventQuery(m_WaitForIdleQuery);
         resetEventQuery(m_WaitForIdleQuery);
         return true;
+    }
+
+    CommandListLifetimeTrackerHandle Device::createCommandListLifetimeTracker(CommandQueue executionQueue)
+    {
+        (void)executionQueue;
+        m_Context.error("CommandListLifetimeTracker is not supported by the D3D11 backend.");
+        return nullptr;
     }
 
     SamplerHandle Device::createSampler(const SamplerDesc& d)
@@ -402,6 +423,30 @@ namespace nvrhi::d3d11
         sampler->sampler = sState;
         sampler->desc = d;
         return SamplerHandle::Create(sampler);
+    }
+
+    coopvec::DeviceFeatures Device::queryCoopVecFeatures()
+    {
+        utils::NotSupported();
+        return coopvec::DeviceFeatures();
+    }
+
+    coopvec::MatMulFormatSupport Device::queryCoopVecMatMulFormatSupport(const coopvec::MatMulFormatCombo&)
+    {
+        utils::NotSupported();
+        return coopvec::MatMulFormatSupport{};
+    }
+
+    coopvec::TrainingFormatSupport Device::queryCoopVecTrainingFormatSupport(coopvec::DataType)
+    {
+        utils::NotSupported();
+        return coopvec::TrainingFormatSupport{};
+    }
+
+    size_t Device::getCoopVecMatrixSize(coopvec::DataType, coopvec::MatrixLayout, int, int)
+    {
+        utils::NotSupported();
+        return 0;
     }
 
 } // namespace nvrhi::d3d11

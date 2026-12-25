@@ -77,7 +77,7 @@ namespace nvrhi::vulkan
         const bool enableDeviceAddress = false;
         const bool enableMemoryExport = (texture->desc.sharedResourceFlags & SharedResourceFlags::Shared) != 0;
         vk::Result res = vk::Result::eErrorOutOfDeviceMemory;
-        // (Draxor fork) a transient attachment in lazily allocated memory (a tiler may never back it), else as any texture
+        // (Draxor fork) A transient attachment in lazily allocated memory (a tiler may never back it), else as any texture
         if (texture->desc.isTransient)
             res = allocateMemory(texture, memRequirements, memProperties | vk::MemoryPropertyFlagBits::eLazilyAllocated, enableDeviceAddress, false, texture->image, nullptr);
         if (res != vk::Result::eSuccess)

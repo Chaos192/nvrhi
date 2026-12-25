@@ -71,7 +71,8 @@ namespace nvrhi::utils
         uint32_t registerSpace,
         const nvrhi::BindingSetDesc& bindingSetDesc,
         nvrhi::BindingLayoutHandle& bindingLayout,
-        nvrhi::BindingSetHandle& bindingSet)
+        nvrhi::BindingSetHandle& bindingSet,
+        bool registerSpaceIsDescriptorSet)
     {
         auto convertSetToLayout = [](const std::vector<BindingSetItem>& setDesc, std::vector<BindingLayoutItem>& layoutDesc)
         {
@@ -92,6 +93,7 @@ namespace nvrhi::utils
             nvrhi::BindingLayoutDesc bindingLayoutDesc;
             bindingLayoutDesc.visibility = visibility;
             bindingLayoutDesc.registerSpace = registerSpace;
+            bindingLayoutDesc.registerSpaceIsDescriptorSet = registerSpaceIsDescriptorSet;
             convertSetToLayout(bindingSetDesc.bindings, bindingLayoutDesc.bindings);
             
             bindingLayout = device->createBindingLayout(bindingLayoutDesc);
@@ -223,30 +225,6 @@ namespace nvrhi::utils
         default:                        return "<INVALID>";
         }
     }
-
-	ShaderType ShaderStageFromString(const char* string)
-	{
-		if (string == "None")          return ShaderType::None;
-		if (string == "Compute")       return ShaderType::Compute;
-		if (string == "Vertex")        return ShaderType::Vertex;
-		if (string == "Hull")          return ShaderType::Hull;
-		if (string == "Domain")        return ShaderType::Domain;
-		if (string == "Geometry")      return ShaderType::Geometry;
-		if (string == "Pixel")         return ShaderType::Pixel;
-		if (string == "Amplification") return ShaderType::Amplification;
-		if (string == "Mesh")          return ShaderType::Mesh;
-		if (string == "AllGraphics")   return ShaderType::AllGraphics;
-		if (string == "RayGeneration") return ShaderType::RayGeneration;
-		if (string == "AnyHit")        return ShaderType::AnyHit;
-		if (string == "ClosestHit")    return ShaderType::ClosestHit;
-		if (string == "Miss")          return ShaderType::Miss;
-		if (string == "Intersection")  return ShaderType::Intersection;
-		if (string == "Callable")      return ShaderType::Callable;
-		if (string == "AllRayTracing") return ShaderType::AllRayTracing;
-		if (string == "All")           return ShaderType::All;
-
-		return ShaderType::None;
-	}
 
     const char* ResourceTypeToString(ResourceType type)
     {

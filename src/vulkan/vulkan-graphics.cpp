@@ -25,10 +25,6 @@
 
 namespace nvrhi::vulkan
 {
-
-    template <typename T>
-    using attachment_vector = nvrhi::static_vector<T, c_MaxRenderTargets + 1>; // render targets + depth
-
     static TextureDimension getDimensionForFramebuffer(TextureDimension dimension, bool isArray)
     {
         // Can't render into cubes and 3D textures directly, convert them to 2D arrays
@@ -59,18 +55,9 @@ namespace nvrhi::vulkan
 
     FramebufferHandle Device::createFramebuffer(const FramebufferDesc& desc)
     {
-        Framebuffer *fb = new Framebuffer(m_Context);
+        Framebuffer *fb = new Framebuffer();
         fb->desc = desc;
         fb->framebufferInfo = FramebufferInfoEx(desc);
-
-        attachment_vector<vk::AttachmentDescription2> attachmentDescs(desc.colorAttachments.size());
-        attachment_vector<vk::AttachmentReference2> colorAttachmentRefs(desc.colorAttachments.size());
-        vk::AttachmentReference2 depthAttachmentRef;
-
-        static_vector<vk::ImageView, c_MaxRenderTargets + 1> attachmentViews;
-        attachmentViews.resize(desc.colorAttachments.size());
-
-        uint32_t numArraySlices = 0;
 
         for(uint32_t i = 0; i < desc.colorAttachments.size(); i++)
         {
@@ -80,33 +67,20 @@ namespace nvrhi::vulkan
             assert(fb->framebufferInfo.width == std::max(t->desc.width >> rt.subresources.baseMipLevel, 1u));
             assert(fb->framebufferInfo.height == std::max(t->desc.height >> rt.subresources.baseMipLevel, 1u));
 
-            const vk::Format attachmentFormat = (rt.format == Format::UNKNOWN ? t->imageInfo.format : vk::Format(convertFormat(rt.format)));
-
-            attachmentDescs[i] = vk::AttachmentDescription2()
-                                        .setFormat(attachmentFormat)
-                                        .setSamples(t->imageInfo.samples)
-                                        .setLoadOp(vk::AttachmentLoadOp::eLoad)
-                                        .setStoreOp(vk::AttachmentStoreOp::eStore)
-                                        .setInitialLayout(vk::ImageLayout::eColorAttachmentOptimal)
-                                        .setFinalLayout(vk::ImageLayout::eColorAttachmentOptimal);
-
-            colorAttachmentRefs[i] = vk::AttachmentReference2()
-                                        .setAttachment(i)
-                                        .setLayout(vk::ImageLayout::eColorAttachmentOptimal);
-
             TextureSubresourceSet subresources = rt.subresources.resolve(t->desc, true);
 
             TextureDimension dimension = getDimensionForFramebuffer(t->desc.dimension, subresources.numArraySlices > 1);
 
             const auto& view = t->getSubresourceView(subresources, dimension, rt.format, vk::ImageUsageFlagBits::eColorAttachment);
-            attachmentViews[i] = view.view;
+            
+            vk::RenderingAttachmentInfo& attachmentInfo = fb->colorAttachments.emplace_back();
+            attachmentInfo = vk::RenderingAttachmentInfo()
+                .setImageView(view.view)
+                .setImageLayout(vk::ImageLayout::eColorAttachmentOptimal)
+                .setLoadOp(vk::AttachmentLoadOp::eLoad)
+                .setStoreOp(vk::AttachmentStoreOp::eStore);
 
             fb->resources.push_back(rt.texture);
-
-            if (numArraySlices)
-                assert(numArraySlices == subresources.numArraySlices);
-            else
-                numArraySlices = subresources.numArraySlices;
         }
 
         // add depth/stencil attachment if present
@@ -125,261 +99,51 @@ namespace nvrhi::vulkan
                 depthLayout = vk::ImageLayout::eDepthStencilReadOnlyOptimal;
             }
 
-            attachmentDescs.push_back(vk::AttachmentDescription2()
-                                        .setFormat(texture->imageInfo.format)
-                                        .setSamples(texture->imageInfo.samples)
-                                        .setLoadOp(vk::AttachmentLoadOp::eLoad)
-                                        .setStoreOp(vk::AttachmentStoreOp::eStore)
-                                        .setInitialLayout(depthLayout)
-                                        .setFinalLayout(depthLayout));
-
-            depthAttachmentRef = vk::AttachmentReference2()
-                                    .setAttachment(uint32_t(attachmentDescs.size()) - 1)
-                                    .setLayout(depthLayout);
-
             TextureSubresourceSet subresources = att.subresources.resolve(texture->desc, true);
 
             TextureDimension dimension = getDimensionForFramebuffer(texture->desc.dimension, subresources.numArraySlices > 1);
 
             const auto& view = texture->getSubresourceView(subresources, dimension, att.format, vk::ImageUsageFlagBits::eDepthStencilAttachment);
-            attachmentViews.push_back(view.view);
 
+            fb->depthAttachment = vk::RenderingAttachmentInfo()
+                .setImageView(view.view)
+                .setImageLayout(depthLayout)
+                .setLoadOp(vk::AttachmentLoadOp::eLoad)
+                .setStoreOp(vk::AttachmentStoreOp::eStore);
+
+            if (getFormatInfo(texture->desc.format).hasStencil)
+                fb->stencilAttachment = fb->depthAttachment;
+                
             fb->resources.push_back(att.texture);
-
-            if (numArraySlices)
-                assert(numArraySlices == subresources.numArraySlices);
-            else
-                numArraySlices = subresources.numArraySlices;
         }
 
-        auto subpass = vk::SubpassDescription2()
-            .setPipelineBindPoint(vk::PipelineBindPoint::eGraphics)
-            .setColorAttachmentCount(uint32_t(desc.colorAttachments.size()))
-            .setPColorAttachments(colorAttachmentRefs.data())
-            .setPDepthStencilAttachment(desc.depthAttachment.valid() ? &depthAttachmentRef : nullptr);
-
         // add VRS attachment
-        // declare the structures here to avoid using pointers to out-of-scope objects in renderPassInfo further
-        vk::AttachmentReference2 vrsAttachmentRef;
-        vk::FragmentShadingRateAttachmentInfoKHR shadingRateAttachmentInfo;
-
         if (desc.shadingRateAttachment.valid())
         {
             const auto& vrsAttachment = desc.shadingRateAttachment;
             Texture* vrsTexture = checked_cast<Texture*>(vrsAttachment.texture);
             assert(vrsTexture->imageInfo.format == vk::Format::eR8Uint);
             assert(vrsTexture->imageInfo.samples == vk::SampleCountFlagBits::e1);
-            auto vrsAttachmentDesc = vk::AttachmentDescription2()
-                .setFormat(vk::Format::eR8Uint)
-                .setSamples(vk::SampleCountFlagBits::e1)
-                .setLoadOp(vk::AttachmentLoadOp::eLoad)
-                .setStoreOp(vk::AttachmentStoreOp::eStore)
-                .setInitialLayout(vk::ImageLayout::eFragmentShadingRateAttachmentOptimalKHR)
-                .setFinalLayout(vk::ImageLayout::eFragmentShadingRateAttachmentOptimalKHR);
-
-            attachmentDescs.push_back(vrsAttachmentDesc);
 
             TextureSubresourceSet subresources = vrsAttachment.subresources.resolve(vrsTexture->desc, true);
             TextureDimension dimension = getDimensionForFramebuffer(vrsTexture->desc.dimension, subresources.numArraySlices > 1);
 
             const auto& view = vrsTexture->getSubresourceView(subresources, dimension, vrsAttachment.format, vk::ImageUsageFlagBits::eFragmentShadingRateAttachmentKHR);
-            attachmentViews.push_back(view.view);
-
-            fb->resources.push_back(vrsAttachment.texture);
-
-            if (numArraySlices)
-                assert(numArraySlices == subresources.numArraySlices);
-            else
-                numArraySlices = subresources.numArraySlices;
 
             auto rateProps = vk::PhysicalDeviceFragmentShadingRatePropertiesKHR();
             auto props = vk::PhysicalDeviceProperties2();
             props.pNext = &rateProps;
             m_Context.physicalDevice.getProperties2(&props);
 
-            vrsAttachmentRef = vk::AttachmentReference2()
-                .setAttachment(uint32_t(attachmentDescs.size()) - 1)
-                .setLayout(vk::ImageLayout::eFragmentShadingRateAttachmentOptimalKHR);
-
-            shadingRateAttachmentInfo = vk::FragmentShadingRateAttachmentInfoKHR()
-                .setPFragmentShadingRateAttachment(&vrsAttachmentRef)
+            fb->shadingRateAttachment = vk::RenderingFragmentShadingRateAttachmentInfoKHR()
+                .setImageLayout(vk::ImageLayout::eFragmentShadingRateAttachmentOptimalKHR)
+                .setImageView(view.view)
                 .setShadingRateAttachmentTexelSize(rateProps.minFragmentShadingRateAttachmentTexelSize);
 
-            subpass.setPNext(&shadingRateAttachmentInfo);
+            fb->resources.push_back(vrsAttachment.texture);
         }
-
-        // (Draxor fork) kept for explicit passes' render passes with other load / store ops (getRenderPassForOps)
-        for (const auto& attachment : attachmentDescs)
-            fb->attachmentDescs.push_back(attachment);
-        for (const auto& reference : colorAttachmentRefs)
-            fb->colorAttachmentRefs.push_back(reference);
-        fb->depthAttachmentRef = depthAttachmentRef;
-        fb->hasDepthAttachment = desc.depthAttachment.valid();
-        fb->hasShadingRateAttachment = desc.shadingRateAttachment.valid();
-
-        auto renderPassInfo = vk::RenderPassCreateInfo2()
-                    .setAttachmentCount(uint32_t(attachmentDescs.size()))
-                    .setPAttachments(attachmentDescs.data())
-                    .setSubpassCount(1)
-                    .setPSubpasses(&subpass);
-
-        vk::Result res = m_Context.device.createRenderPass2(&renderPassInfo,
-                                                           m_Context.allocationCallbacks,
-                                                           &fb->renderPass);
-        CHECK_VK_FAIL(res)
-        
-        // set up the framebuffer object
-        auto framebufferInfo = vk::FramebufferCreateInfo()
-                                .setRenderPass(fb->renderPass)
-                                .setAttachmentCount(uint32_t(attachmentViews.size()))
-                                .setPAttachments(attachmentViews.data())
-                                .setWidth(fb->framebufferInfo.width)
-                                .setHeight(fb->framebufferInfo.height)
-                                .setLayers(numArraySlices);
-
-        res = m_Context.device.createFramebuffer(&framebufferInfo, m_Context.allocationCallbacks,
-                                               &fb->framebuffer);
-        CHECK_VK_FAIL(res)
         
         return FramebufferHandle::Create(fb);
-    }
-
-    FramebufferHandle Device::createHandleForNativeFramebuffer(VkRenderPass renderPass, VkFramebuffer framebuffer,
-        const FramebufferDesc& desc, bool transferOwnership)
-    {
-        Framebuffer* fb = new Framebuffer(m_Context);
-        fb->desc = desc;
-        fb->framebufferInfo = FramebufferInfoEx(desc);
-        fb->renderPass = renderPass;
-        fb->framebuffer = framebuffer;
-        fb->managed = transferOwnership;
-
-        for (const auto& rt : desc.colorAttachments)
-        {
-            if (rt.valid())
-                fb->resources.push_back(rt.texture);
-        }
-
-        if (desc.depthAttachment.valid())
-        {
-            fb->resources.push_back(desc.depthAttachment.texture);
-        }
-
-        return FramebufferHandle::Create(fb);
-    }
-
-    Framebuffer::~Framebuffer()
-    {
-        if (framebuffer && managed)
-        {
-            m_Context.device.destroyFramebuffer(framebuffer);
-            framebuffer = nullptr;
-        }
-
-        if (renderPass && managed)
-        {
-            m_Context.device.destroyRenderPass(renderPass);
-            renderPass = nullptr;
-        }
-
-        for (auto& [ops, pass] : m_RenderPassesForOps)
-            m_Context.device.destroyRenderPass(pass);
-        m_RenderPassesForOps.clear();
-    }
-
-    static vk::AttachmentLoadOp convertLoadOp(LoadOp op)
-    {
-        switch (op)
-        {
-            case LoadOp::Clear: return vk::AttachmentLoadOp::eClear;
-            case LoadOp::DontCare: return vk::AttachmentLoadOp::eDontCare;
-            default: return vk::AttachmentLoadOp::eLoad;
-        }
-    }
-
-    static vk::AttachmentStoreOp convertStoreOp(StoreOp op)
-    {
-        return op == StoreOp::DontCare ? vk::AttachmentStoreOp::eDontCare : vk::AttachmentStoreOp::eStore;
-    }
-
-    vk::RenderPass Framebuffer::getRenderPassForOps(const RenderPassDesc& ops)
-    {
-        // The ops as a key: 3 bits per attachment (load: 2, store: 1), the colour attachments first, then depth and
-        // stencil; all Load / Store is the framebuffer's own render pass
-        uint64_t key = 0;
-        const size_t colorCount = colorAttachmentRefs.size();
-        for (size_t i = 0; i < colorCount; i++)
-        {
-            const RenderPassAttachment attachment = i < ops.colorAttachments.size() ? ops.colorAttachments[i] : RenderPassAttachment();
-            key |= uint64_t(uint32_t(attachment.loadOp) | (uint32_t(attachment.storeOp) << 2)) << (3 * i);
-        }
-        if (hasDepthAttachment)
-        {
-            key |= uint64_t(uint32_t(ops.depthAttachment.loadOp) | (uint32_t(ops.depthAttachment.storeOp) << 2)) << (3 * colorCount);
-            key |= uint64_t(uint32_t(ops.stencilLoadOp) | (uint32_t(ops.stencilStoreOp) << 2)) << (3 * colorCount + 3);
-        }
-        if (key == 0)
-            return renderPass;
-        if (!managed || hasShadingRateAttachment)
-        {
-            // (a native framebuffer's pass isn't NVRHI's to vary; a shading-rate attachment's pass has more to it)
-            m_Context.error("beginRenderPass: load / store ops aren't supported on this framebuffer (a native one, or one "
-                "with a shading-rate attachment): it loads and stores");
-            return renderPass;
-        }
-
-        std::lock_guard lock(m_RenderPassesMutex);
-        if (auto it = m_RenderPassesForOps.find(key); it != m_RenderPassesForOps.end())
-            return it->second;
-
-        static_vector<vk::AttachmentDescription2, c_MaxRenderTargets + 2> attachments = attachmentDescs;
-        for (size_t i = 0; i < colorCount; i++)
-        {
-            const RenderPassAttachment attachment = i < ops.colorAttachments.size() ? ops.colorAttachments[i] : RenderPassAttachment();
-            attachments[i].setLoadOp(convertLoadOp(attachment.loadOp)).setStoreOp(convertStoreOp(attachment.storeOp));
-        }
-        if (hasDepthAttachment)
-        {
-            attachments[colorCount]
-                .setLoadOp(convertLoadOp(ops.depthAttachment.loadOp))
-                .setStoreOp(convertStoreOp(ops.depthAttachment.storeOp))
-                .setStencilLoadOp(convertLoadOp(ops.stencilLoadOp))
-                .setStencilStoreOp(convertStoreOp(ops.stencilStoreOp));
-        }
-
-        auto subpass = vk::SubpassDescription2()
-            .setPipelineBindPoint(vk::PipelineBindPoint::eGraphics)
-            .setColorAttachmentCount(uint32_t(colorAttachmentRefs.size()))
-            .setPColorAttachments(colorAttachmentRefs.data())
-            .setPDepthStencilAttachment(hasDepthAttachment ? &depthAttachmentRef : nullptr);
-        auto renderPassInfo = vk::RenderPassCreateInfo2()
-            .setAttachmentCount(uint32_t(attachments.size()))
-            .setPAttachments(attachments.data())
-            .setSubpassCount(1)
-            .setPSubpasses(&subpass);
-
-        vk::RenderPass pass;
-        const vk::Result res = m_Context.device.createRenderPass2(&renderPassInfo, m_Context.allocationCallbacks, &pass);
-        if (res != vk::Result::eSuccess)
-        {
-            m_Context.error(std::string("beginRenderPass: the render pass for these load / store ops couldn't be made: ") + resultToString(VkResult(res)));
-            return renderPass;
-        }
-        m_RenderPassesForOps[key] = pass;
-        return pass;
-    }
-
-    Object Framebuffer::getNativeObject(ObjectType objectType)
-    {
-        switch (objectType)
-        {
-        case ObjectTypes::VK_RenderPass:
-            return Object(renderPass);
-        case ObjectTypes::VK_Framebuffer:
-            return Object(framebuffer);
-        default:
-            return nullptr;
-        }
     }
 
     void countSpecializationConstants(
@@ -449,7 +213,7 @@ namespace nvrhi::vulkan
         return shaderStageCreateInfo;
     }
 
-    GraphicsPipelineHandle Device::createGraphicsPipeline(const GraphicsPipelineDesc& desc, IFramebuffer* _fb)
+    GraphicsPipelineHandle Device::createGraphicsPipeline(const GraphicsPipelineDesc& desc, FramebufferInfo const& fbinfo)
     {
         if (desc.renderState.singlePassStereo.enabled)
         {
@@ -459,13 +223,11 @@ namespace nvrhi::vulkan
 
         vk::Result res;
 
-        Framebuffer* fb = checked_cast<Framebuffer*>(_fb);
-        
         InputLayout* inputLayout = checked_cast<InputLayout*>(desc.inputLayout.Get());
 
         GraphicsPipeline *pso = new GraphicsPipeline(m_Context);
         pso->desc = desc;
-        pso->framebufferInfo = fb->framebufferInfo;
+        pso->framebufferInfo = fbinfo;
 
         Shader* VS = checked_cast<Shader*>(desc.VS.Get());
         Shader* HS = checked_cast<Shader*>(desc.HS.Get());
@@ -567,6 +329,12 @@ namespace nvrhi::vulkan
                             .setDepthBiasClamp(rasterState.depthBiasClamp)
                             .setDepthBiasSlopeFactor(rasterState.slopeScaledDepthBias)
                             .setLineWidth(1.0f);
+
+        vk::PipelineRasterizationDepthClipStateCreateInfoEXT depthClipEnableExt;
+        if (m_Context.extensions.EXT_depth_clip_enable && !rasterState.depthClipEnable) {
+            depthClipEnableExt.setDepthClipEnable(false);
+            rasterizer.setPNext(&depthClipEnableExt);
+        }
         
         // Conservative raster state
         auto conservativeRasterState = vk::PipelineRasterizationConservativeStateCreateInfoEXT()
@@ -577,7 +345,7 @@ namespace nvrhi::vulkan
 		}
 
         auto multisample = vk::PipelineMultisampleStateCreateInfo()
-                            .setRasterizationSamples(vk::SampleCountFlagBits(fb->framebufferInfo.sampleCount))
+                            .setRasterizationSamples(vk::SampleCountFlagBits(fbinfo.sampleCount))
                             .setAlphaToCoverageEnable(blendState.alphaToCoverageEnable);
 
         auto depthStencil = vk::PipelineDepthStencilStateCreateInfo()
@@ -589,7 +357,10 @@ namespace nvrhi::vulkan
                                 .setBack(convertStencilState(depthStencilState, depthStencilState.backFaceStencil));
 
         // VRS state
-        std::array<vk::FragmentShadingRateCombinerOpKHR, 2> combiners = { convertShadingRateCombiner(desc.shadingRateState.pipelinePrimitiveCombiner), convertShadingRateCombiner(desc.shadingRateState.imageCombiner) };
+        std::array<vk::FragmentShadingRateCombinerOpKHR, 2> combiners = {
+            convertShadingRateCombiner(desc.shadingRateState.pipelinePrimitiveCombiner),
+            convertShadingRateCombiner(desc.shadingRateState.imageCombiner)
+        };
         auto shadingRateState = vk::PipelineFragmentShadingRateStateCreateInfoKHR()
             .setCombinerOps(combiners)
             .setFragmentSize(convertFragmentShadingRate(desc.shadingRateState.shadingRate));
@@ -603,9 +374,9 @@ namespace nvrhi::vulkan
             desc.bindingLayouts);
         CHECK_VK_FAIL(res)
 
-        attachment_vector<vk::PipelineColorBlendAttachmentState> colorBlendAttachments(fb->desc.colorAttachments.size());
+        static_vector<vk::PipelineColorBlendAttachmentState, c_MaxRenderTargets> colorBlendAttachments(fbinfo.colorFormats.size());
 
-        for(uint32_t i = 0; i < uint32_t(fb->desc.colorAttachments.size()); i++)
+        for(uint32_t i = 0; i < uint32_t(fbinfo.colorFormats.size()); i++)
         {
             colorBlendAttachments[i] = convertBlendState(blendState.targets[i]);
         }
@@ -614,15 +385,15 @@ namespace nvrhi::vulkan
                             .setAttachmentCount(uint32_t(colorBlendAttachments.size()))
                             .setPAttachments(colorBlendAttachments.data());
 
-        pso->usesBlendConstants = blendState.usesConstantColor(uint32_t(fb->desc.colorAttachments.size()));
+        pso->usesBlendConstants = blendState.usesConstantColor(uint32_t(fbinfo.colorFormats.size()));
 
         static_vector<vk::DynamicState, 6> dynamicStates = {
             vk::DynamicState::eViewport,
-            vk::DynamicState::eScissor,
+            vk::DynamicState::eScissor
         };
-		if (pso->desc.dynamicLineWidth)
-			dynamicStates.push_back(vk::DynamicState::eLineWidth); // NOTE: Added by Hazel
-		if (pso->usesBlendConstants)
+        if (pso->desc.dynamicLineWidth) // (Draxor fork)
+            dynamicStates.push_back(vk::DynamicState::eLineWidth);
+        if (pso->usesBlendConstants)
             dynamicStates.push_back(vk::DynamicState::eBlendConstants);
         if (pso->desc.renderState.depthStencilState.dynamicStencilRef)
             dynamicStates.push_back(vk::DynamicState::eStencilReference);
@@ -633,7 +404,21 @@ namespace nvrhi::vulkan
             .setDynamicStateCount(uint32_t(dynamicStates.size()))
             .setPDynamicStates(dynamicStates.data());
 
+        std::array<vk::Format, c_MaxRenderTargets> colorFormats;
+        for (size_t i = 0; i < fbinfo.colorFormats.size(); i++)
+            colorFormats[i] = vk::Format(convertFormat(fbinfo.colorFormats[i]));
+
+        FormatInfo const& depthStencilFormatInfo = getFormatInfo(fbinfo.depthFormat);
+        vk::Format depthStencilFormat = vk::Format(convertFormat(fbinfo.depthFormat));
+
+        auto renderingInfo = vk::PipelineRenderingCreateInfo()
+            .setColorAttachmentCount(uint32_t(fbinfo.colorFormats.size()))
+            .setPColorAttachmentFormats(colorFormats.data())
+            .setDepthAttachmentFormat(depthStencilFormatInfo.hasDepth ? depthStencilFormat : vk::Format::eUndefined)
+            .setStencilAttachmentFormat(depthStencilFormatInfo.hasStencil ? depthStencilFormat : vk::Format::eUndefined);
+
         auto pipelineInfo = vk::GraphicsPipelineCreateInfo()
+            .setPNext(&renderingInfo)
             .setStageCount(uint32_t(shaderStages.size()))
             .setPStages(shaderStages.data())
             .setPVertexInputState(&vertexInput)
@@ -645,14 +430,12 @@ namespace nvrhi::vulkan
             .setPColorBlendState(&colorBlend)
             .setPDynamicState(&dynamicStateInfo)
             .setLayout(pso->pipelineLayout)
-            .setRenderPass(fb->renderPass)
-            .setSubpass(0)
             .setBasePipelineHandle(nullptr)
             .setBasePipelineIndex(-1)
             .setPTessellationState(nullptr);
 
         if (pso->desc.shadingRateState.enabled)
-            pipelineInfo.setPNext(&shadingRateState);
+            renderingInfo.setPNext(&shadingRateState);
 
         auto tessellationState = vk::PipelineTessellationStateCreateInfo();
 
@@ -670,6 +453,14 @@ namespace nvrhi::vulkan
         CHECK_VK_FAIL(res);
         
         return GraphicsPipelineHandle::Create(pso);
+    }
+
+    GraphicsPipelineHandle Device::createGraphicsPipeline(const GraphicsPipelineDesc& desc, IFramebuffer* fb)
+    {
+        if (!fb)
+            return nullptr;
+            
+        return createGraphicsPipeline(desc, fb->getFramebufferInfo());
     }
 
     GraphicsPipeline::~GraphicsPipeline()
@@ -700,98 +491,156 @@ namespace nvrhi::vulkan
         }
     }
 
-    void CommandList::beginRenderPass(IFramebuffer* _framebuffer, const RenderPassDesc& desc)
+    void CommandList::beginRenderPass(nvrhi::IFramebuffer* _framebuffer)
     {
-        assert(m_CurrentCmdBuf);
-        if (m_InExplicitRenderPass)
-            m_Context.error("beginRenderPass: the previous explicit render pass wasn't ended (endRenderPass)");
-        m_InExplicitRenderPass = false;
-        endRenderPassInternal();
+        endRenderPass();
 
-        Framebuffer* fb = checked_cast<Framebuffer*>(_framebuffer);
-        const FramebufferDesc& fbDesc = fb->desc;
+        Framebuffer* framebuffer = checked_cast<Framebuffer*>(_framebuffer);
 
-        // The attachments into their states now: no barrier may come inside the pass
-        if (m_EnableAutomaticBarriers)
-        {
-            for (const auto& attachment : fbDesc.colorAttachments)
-            {
-                if (attachment.valid())
-                    setTextureState(attachment.texture, attachment.subresources, ResourceStates::RenderTarget);
-            }
-            if (fbDesc.depthAttachment.valid())
-                setTextureState(fbDesc.depthAttachment.texture, fbDesc.depthAttachment.subresources,
-                    fbDesc.depthAttachment.isReadOnly ? ResourceStates::DepthRead : ResourceStates::DepthWrite);
-            if (fbDesc.shadingRateAttachment.valid())
-                setTextureState(fbDesc.shadingRateAttachment.texture, TextureSubresourceSet(0, 1, 0, 1), ResourceStates::ShadingRateSurface);
-        }
-        commitBarriers();
+        if (!framebuffer)
+            return;
 
-        // The clear values, one per attachment (only Clear ones are read)
-        static_vector<vk::ClearValue, c_MaxRenderTargets + 2> clearValues;
-        for (size_t i = 0; i < fb->colorAttachmentRefs.size(); i++)
-        {
-            const Color c = i < desc.colorAttachments.size() ? desc.colorAttachments[i].clearColor : Color();
-            clearValues.push_back(vk::ClearValue(vk::ClearColorValue(std::array<float, 4>{ c.r, c.g, c.b, c.a })));
-        }
-        if (fb->hasDepthAttachment)
-            clearValues.push_back(vk::ClearValue(vk::ClearDepthStencilValue(desc.depthAttachment.clearDepth, desc.depthAttachment.clearStencil)));
+        m_CurrentGraphicsState.framebuffer = framebuffer;
+        m_CurrentMeshletState.framebuffer = framebuffer;
 
-        m_CurrentCmdBuf->cmdBuf.beginRenderPass(vk::RenderPassBeginInfo()
-            .setRenderPass(fb->getRenderPassForOps(desc))
-            .setFramebuffer(fb->framebuffer)
+        vk::RenderingInfo renderingInfo = vk::RenderingInfo()
             .setRenderArea(vk::Rect2D()
                 .setOffset(vk::Offset2D(0, 0))
-                .setExtent(vk::Extent2D(fb->framebufferInfo.width, fb->framebufferInfo.height)))
-            .setClearValueCount(uint32_t(clearValues.size()))
-            .setPClearValues(clearValues.data()),
-            vk::SubpassContents::eInline);
-        m_CurrentCmdBuf->referencedResources.push_back(_framebuffer);
-
-        // setGraphicsState / setMeshletState with this framebuffer draw into this pass (and set their pipeline and
-        // bindings again)
-        m_CurrentGraphicsState = GraphicsState();
-        m_CurrentGraphicsState.framebuffer = _framebuffer;
-        m_CurrentMeshletState = MeshletState();
-        m_CurrentMeshletState.framebuffer = _framebuffer;
-        m_InExplicitRenderPass = true;
-        m_ExplicitPassDiscards = desc.depthAttachment.storeOp == StoreOp::DontCare || desc.stencilStoreOp == StoreOp::DontCare;
-        for (const RenderPassAttachment& attachment : desc.colorAttachments)
-            m_ExplicitPassDiscards = m_ExplicitPassDiscards || attachment.storeOp == StoreOp::DontCare;
+                .setExtent(vk::Extent2D(framebuffer->framebufferInfo.width, framebuffer->framebufferInfo.height)))
+            .setLayerCount(framebuffer->framebufferInfo.arraySize)
+            .setColorAttachmentCount(uint32_t(framebuffer->colorAttachments.size()))
+            .setPColorAttachments(framebuffer->colorAttachments.data())
+            .setPDepthAttachment(framebuffer->depthAttachment.imageView ? &framebuffer->depthAttachment : nullptr)
+            .setPStencilAttachment(framebuffer->stencilAttachment.imageView ? &framebuffer->stencilAttachment : nullptr);
+        
+        m_CurrentCmdBuf->cmdBuf.beginRendering(renderingInfo);
+        m_CurrentCmdBuf->referencedResources.push_back(framebuffer);
     }
 
     void CommandList::endRenderPass()
     {
-        if (!m_InExplicitRenderPass)
-            return;   // (already ended: by an operation that can't be in a pass, which reported it)
-        m_InExplicitRenderPass = false;
-        endRenderPassInternal();
-    }
+        if (m_InExplicitRenderPass) // (Draxor fork)
+            explicitRenderPassEndedImplicitly();
 
-    void CommandList::endRenderPassInternal()
-    {
-        if (m_InExplicitRenderPass)
-        {
-            // Every attachment stored: the pass resumes as an implicit one (loading what was stored), only slower. One
-            // that discards: its attachments are lost here, so say so.
-            if (m_ExplicitPassDiscards)
-                m_Context.error("An operation that can't be recorded inside a render pass (a copy, clear, dispatch, query, a "
-                    "barrier or another framebuffer) ended the explicit render pass begun by beginRenderPass, which stores "
-                    "attachments with DontCare: they are undefined from here. Record it before beginRenderPass or after endRenderPass.");
-            m_InExplicitRenderPass = false;
-            m_ExplicitPassDiscards = false;
-        }
         if (m_CurrentGraphicsState.framebuffer || m_CurrentMeshletState.framebuffer)
         {
-            m_CurrentCmdBuf->cmdBuf.endRenderPass();
+            m_CurrentCmdBuf->cmdBuf.endRendering();
             m_CurrentGraphicsState.framebuffer = nullptr;
             m_CurrentMeshletState.framebuffer = nullptr;
         }
     }
 
+    // (Draxor fork) Explicit render passes
+
+    static vk::AttachmentLoadOp convertLoadOp(LoadOp op)
+    {
+        switch (op)
+        {
+            case LoadOp::Clear: return vk::AttachmentLoadOp::eClear;
+            case LoadOp::DontCare: return vk::AttachmentLoadOp::eDontCare;
+            default: return vk::AttachmentLoadOp::eLoad;
+        }
+    }
+
+    static vk::AttachmentStoreOp convertStoreOp(StoreOp op)
+    {
+        return op == StoreOp::DontCare ? vk::AttachmentStoreOp::eDontCare : vk::AttachmentStoreOp::eStore;
+    }
+
+    void CommandList::beginExplicitRenderPass(IFramebuffer* _framebuffer, const RenderPassDesc& desc)
+    {
+        assert(m_CurrentCmdBuf);
+
+        if (m_InExplicitRenderPass)
+        {
+            m_Context.error("beginExplicitRenderPass: the previous explicit render pass wasn't ended (endExplicitRenderPass)");
+            m_InExplicitRenderPass = false;
+            m_ExplicitPassDiscards = false;
+        }
+        endRenderPass();
+
+        Framebuffer* framebuffer = checked_cast<Framebuffer*>(_framebuffer);
+        if (!framebuffer)
+            return;
+
+        // The attachments into their states now: no barrier may come inside the pass
+        if (m_EnableAutomaticBarriers)
+            setResourceStatesForFramebuffer(framebuffer);
+        commitBarriers();
+
+        // The framebuffer's attachments with this pass's load / store ops and clear values
+        static_vector<vk::RenderingAttachmentInfo, c_MaxRenderTargets> colorAttachments = framebuffer->colorAttachments;
+        for (size_t i = 0; i < colorAttachments.size(); i++)
+        {
+            const RenderPassAttachment ops = i < desc.colorAttachments.size() ? desc.colorAttachments[i] : RenderPassAttachment();
+            const Color& c = ops.clearColor;
+            colorAttachments[i]
+                .setLoadOp(convertLoadOp(ops.loadOp))
+                .setStoreOp(convertStoreOp(ops.storeOp))
+                .setClearValue(vk::ClearValue(vk::ClearColorValue(std::array<float, 4>{ c.r, c.g, c.b, c.a })));
+        }
+        const vk::ClearValue depthStencilClear(vk::ClearDepthStencilValue(desc.depthAttachment.clearDepth, desc.depthAttachment.clearStencil));
+        vk::RenderingAttachmentInfo depthAttachment = framebuffer->depthAttachment;
+        depthAttachment
+            .setLoadOp(convertLoadOp(desc.depthAttachment.loadOp))
+            .setStoreOp(convertStoreOp(desc.depthAttachment.storeOp))
+            .setClearValue(depthStencilClear);
+        vk::RenderingAttachmentInfo stencilAttachment = framebuffer->stencilAttachment;
+        stencilAttachment
+            .setLoadOp(convertLoadOp(desc.stencilLoadOp))
+            .setStoreOp(convertStoreOp(desc.stencilStoreOp))
+            .setClearValue(depthStencilClear);
+
+        vk::RenderingInfo renderingInfo = vk::RenderingInfo()
+            .setRenderArea(vk::Rect2D()
+                .setOffset(vk::Offset2D(0, 0))
+                .setExtent(vk::Extent2D(framebuffer->framebufferInfo.width, framebuffer->framebufferInfo.height)))
+            .setLayerCount(framebuffer->framebufferInfo.arraySize)
+            .setColorAttachmentCount(uint32_t(colorAttachments.size()))
+            .setPColorAttachments(colorAttachments.data())
+            .setPDepthAttachment(depthAttachment.imageView ? &depthAttachment : nullptr)
+            .setPStencilAttachment(stencilAttachment.imageView ? &stencilAttachment : nullptr);
+
+        m_CurrentCmdBuf->cmdBuf.beginRendering(renderingInfo);
+        m_CurrentCmdBuf->referencedResources.push_back(framebuffer);
+
+        // setGraphicsState / setMeshletState with this framebuffer draw into this pass
+        m_CurrentGraphicsState.framebuffer = framebuffer;
+        m_CurrentMeshletState.framebuffer = framebuffer;
+        m_InExplicitRenderPass = true;
+        m_ExplicitPassDiscards = (depthAttachment.imageView && desc.depthAttachment.storeOp == StoreOp::DontCare)
+            || (stencilAttachment.imageView && desc.stencilStoreOp == StoreOp::DontCare);
+        for (size_t i = 0; i < colorAttachments.size() && i < desc.colorAttachments.size(); i++)
+            m_ExplicitPassDiscards = m_ExplicitPassDiscards || desc.colorAttachments[i].storeOp == StoreOp::DontCare;
+    }
+
+    void CommandList::endExplicitRenderPass()
+    {
+        if (!m_InExplicitRenderPass)
+            return; // (already ended by an operation that can't be recorded inside a pass, which reported it if it lost anything)
+
+        m_InExplicitRenderPass = false;
+        m_ExplicitPassDiscards = false;
+        endRenderPass();
+    }
+
+    void CommandList::explicitRenderPassEndedImplicitly()
+    {
+        // Every attachment stored: the draws that follow go on in an ordinary pass (loading what was stored), only
+        // slower. One that discards: its attachments are lost here, so say so.
+        if (m_ExplicitPassDiscards)
+        {
+            m_Context.error("An operation that can't be recorded inside a render pass (a copy, clear, dispatch, query, a "
+                "barrier or another framebuffer) ended the explicit render pass begun by beginExplicitRenderPass, which stores "
+                "attachments with DontCare: they are undefined from here. Record it before beginExplicitRenderPass or after "
+                "endExplicitRenderPass.");
+        }
+        m_InExplicitRenderPass = false;
+        m_ExplicitPassDiscards = false;
+    }
+
     static vk::Viewport VKViewportWithDXCoords(const Viewport& v)
     {
-        // requires VK_KHR_maintenance1 which allows negative-height to indicate an inverted coord space to match DX
         return vk::Viewport(v.minX, v.maxY, v.maxX - v.minX, -(v.maxY - v.minY), v.minZ, v.maxZ);
     }
 
@@ -804,7 +653,7 @@ namespace nvrhi::vulkan
 
         if (m_EnableAutomaticBarriers)
         {
-            trackResourcesAndBarriers(state);
+            insertGraphicsResourceBarriers(state);
         }
 
         bool anyBarriers = this->anyBarriers();
@@ -820,35 +669,20 @@ namespace nvrhi::vulkan
 
         if (m_CurrentGraphicsState.framebuffer != state.framebuffer || anyBarriers /* because barriers cannot be set inside a renderpass */)
         {
-            endRenderPassInternal();
-        }
-
-        auto desc = state.framebuffer->getDesc();
-        if (desc.shadingRateAttachment.valid())
-        {
-            setTextureState(desc.shadingRateAttachment.texture, nvrhi::TextureSubresourceSet(0, 1, 0, 1), nvrhi::ResourceStates::ShadingRateSurface);
+            endRenderPass();
         }
 
         commitBarriers();
 
         if(!m_CurrentGraphicsState.framebuffer)
         {
-            m_CurrentCmdBuf->cmdBuf.beginRenderPass(vk::RenderPassBeginInfo()
-                .setRenderPass(fb->renderPass)
-                .setFramebuffer(fb->framebuffer)
-                .setRenderArea(vk::Rect2D()
-                    .setOffset(vk::Offset2D(0, 0))
-                    .setExtent(vk::Extent2D(fb->framebufferInfo.width, fb->framebufferInfo.height)))
-                .setClearValueCount(0),
-                vk::SubpassContents::eInline);
-
-            m_CurrentCmdBuf->referencedResources.push_back(state.framebuffer);
+            beginRenderPass(fb);
         }
 
         m_CurrentPipelineLayout = pso->pipelineLayout;
         m_CurrentPushConstantsVisibility = pso->pushConstantVisibility;
 
-        if (arraysAreDifferent(m_CurrentComputeState.bindings, state.bindings) || m_AnyVolatileBufferWrites)
+        if (arraysAreDifferent(m_CurrentGraphicsState.bindings, state.bindings) || m_AnyVolatileBufferWrites)
         {
             bindBindingSets(vk::PipelineBindPoint::eGraphics, pso->pipelineLayout, state.bindings, pso->descriptorSetIdxToBindingIdx);
         }
@@ -884,6 +718,13 @@ namespace nvrhi::vulkan
         if (pso->usesBlendConstants && (updatePipeline || m_CurrentGraphicsState.blendConstantColor != state.blendConstantColor))
         {
             m_CurrentCmdBuf->cmdBuf.setBlendConstants(&state.blendConstantColor.r);
+        }
+
+        // (Draxor fork) Dynamic line width: set for every pipeline that has it (a pipeline bound in between may have
+        // left the state undefined), 1 when the state says 0
+        if (pso->desc.dynamicLineWidth && (updatePipeline || m_CurrentGraphicsState.lineWidth != state.lineWidth))
+        {
+            m_CurrentCmdBuf->cmdBuf.setLineWidth(state.lineWidth > 0.f ? state.lineWidth : 1.f);
         }
 
         if (state.indexBuffer.buffer && m_CurrentGraphicsState.indexBuffer != state.indexBuffer)
@@ -922,6 +763,11 @@ namespace nvrhi::vulkan
         {
             m_CurrentCmdBuf->referencedResources.push_back(state.indirectParams);
         }
+        
+        if (state.indirectCountBuffer && state.indirectCountBuffer != state.indirectParams)
+        {
+            m_CurrentCmdBuf->referencedResources.push_back(state.indirectCountBuffer);
+        }
 
         if (state.shadingRateState.enabled)
         {
@@ -929,12 +775,6 @@ namespace nvrhi::vulkan
             vk::Extent2D shadingRate = convertFragmentShadingRate(state.shadingRateState.shadingRate);
             m_CurrentCmdBuf->cmdBuf.setFragmentShadingRateKHR(&shadingRate, combiners);
         }
-
-		// NOTE: Added by Hazel
-		if (state.lineWidth != 0.0f)
-		{
-			m_CurrentCmdBuf->cmdBuf.setLineWidth(state.lineWidth);
-		}
 
         m_CurrentGraphicsState = state;
         m_CurrentComputeState = ComputeState();
@@ -1002,6 +842,27 @@ namespace nvrhi::vulkan
         assert(indirectParams);
 
         m_CurrentCmdBuf->cmdBuf.drawIndexedIndirect(indirectParams->buffer, offsetBytes, drawCount, sizeof(DrawIndexedIndirectArguments));
+    }
+
+    void CommandList::drawIndexedIndirectCount(uint32_t paramOffsetBytes, uint32_t countOffsetBytes, uint32_t maxDrawCount)
+    {
+        assert(m_CurrentCmdBuf);
+
+        updateGraphicsVolatileBuffers();
+
+        Buffer* paramBuffer = checked_cast<Buffer*>(m_CurrentGraphicsState.indirectParams);
+        Buffer* countBuffer = checked_cast<Buffer*>(m_CurrentGraphicsState.indirectCountBuffer);
+        assert(paramBuffer);
+        assert(countBuffer);
+
+        m_CurrentCmdBuf->cmdBuf.drawIndexedIndirectCount(
+            paramBuffer->buffer,
+            paramOffsetBytes,
+            countBuffer->buffer,
+            countOffsetBytes,
+            maxDrawCount,
+            sizeof(DrawIndexedIndirectArguments)
+        );
     }
 
 } // namespace nvrhi::vulkan

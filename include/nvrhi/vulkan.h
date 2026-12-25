@@ -43,11 +43,9 @@ namespace nvrhi::vulkan
         virtual void queueWaitForSemaphore(CommandQueue waitQueue, VkSemaphore semaphore, uint64_t value) = 0;
         virtual void queueSignalSemaphore(CommandQueue executionQueue, VkSemaphore semaphore, uint64_t value) = 0;
         virtual uint64_t queueGetCompletedInstance(CommandQueue queue) = 0;
-        virtual FramebufferHandle createHandleForNativeFramebuffer(VkRenderPass renderPass, 
-            VkFramebuffer framebuffer, const FramebufferDesc& desc, bool transferOwnership) = 0;
 
-        // The contents of the device's VkPipelineCache (vkGetPipelineCacheData), for saving and passing back in
-        // DeviceDesc::pipelineCacheData next time. False if there is no cache or the call fails.
+        // (Draxor fork) The contents of the device's VkPipelineCache (vkGetPipelineCacheData), for saving and passing
+        // back in DeviceDesc::pipelineCacheData next time. False if there is no cache or the call fails.
         virtual bool getPipelineCacheData(std::vector<uint8_t>& outData) = 0;
     };
 
@@ -81,12 +79,18 @@ namespace nvrhi::vulkan
 
         // Indicates if VkPhysicalDeviceVulkan12Features::bufferDeviceAddress was set to 'true' at device creation time
         bool bufferDeviceAddressSupported = false;
+        // Indicates if VkPhysicalDeviceVulkan12Features::descriptorBindingUniformBufferUpdateAfterBind was set to
+        // 'true' at device creation time. Without it, ConstantBuffer entries of a bindless layout do not get
+        // UPDATE_AFTER_BIND. The other descriptorBinding*UpdateAfterBind features are required by bindless layouts.
+        bool descriptorBindingUniformBufferUpdateAfterBind = false;
         bool aftermathEnabled = false;
+        bool logBufferLifetime = false;
 
         std::string vulkanLibraryName; // if empty, use default
 
-        // Optional initial contents of the device's VkPipelineCache (what getPipelineCacheData returned in an earlier
-        // run). The application should check the cache header (vendor, device, pipelineCacheUUID) before passing it.
+        // (Draxor fork) Optional initial contents of the device's VkPipelineCache (what getPipelineCacheData returned
+        // in an earlier run). The application should check the cache header (vendor, device, pipelineCacheUUID) before
+        // passing it.
         const void* pipelineCacheData = nullptr;
         size_t pipelineCacheDataSize = 0;
     };

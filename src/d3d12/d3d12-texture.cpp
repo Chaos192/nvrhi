@@ -43,14 +43,16 @@ namespace nvrhi::d3d12
         }
     }
 
-    Object Texture::getNativeView(ObjectType objectType, Format format, TextureSubresourceSet subresources, TextureDimension dimension, bool isReadOnlyDSV)
+    Object Texture::getNativeView(ObjectType objectType, Format format, TextureSubresourceSet subresources, TextureDimension dimension, bool isReadOnlyDSV,
+        std::optional<ComponentMapping> overrideComponentMapping)
     {
         static_assert(sizeof(void*) == sizeof(D3D12_CPU_DESCRIPTOR_HANDLE), "Cannot typecast a descriptor to void*");
-        
+
         switch (objectType)
         {
-        case nvrhi::ObjectTypes::D3D12_ShaderResourceViewGpuDescripror: {
-            TextureBindingKey key = TextureBindingKey(subresources, format);
+        case nvrhi::ObjectTypes::D3D12_ShaderResourceViewGpuDescriptor: {
+            const ComponentMapping componentMapping = resolveComponentMapping(overrideComponentMapping, desc.defaultComponentMapping);
+            TextureBindingKey key = TextureBindingKey(subresources, format, false, componentMapping.pack());
             DescriptorIndex descriptorIndex;
             auto found = m_CustomSRVs.find(key);
             if (found == m_CustomSRVs.end())
@@ -59,7 +61,7 @@ namespace nvrhi::d3d12
                 m_CustomSRVs[key] = descriptorIndex;
 
                 const D3D12_CPU_DESCRIPTOR_HANDLE cpuHandle = m_Resources.shaderResourceViewHeap.getCpuHandle(descriptorIndex);
-                createSRV(cpuHandle.ptr, format, dimension, subresources);
+                createSRV(cpuHandle.ptr, format, dimension, subresources, componentMapping);
                 m_Resources.shaderResourceViewHeap.copyToShaderVisibleHeap(descriptorIndex);
             }
             else
@@ -70,7 +72,7 @@ namespace nvrhi::d3d12
             return Object(m_Resources.shaderResourceViewHeap.getGpuHandle(descriptorIndex).ptr);
         }
 
-        case nvrhi::ObjectTypes::D3D12_UnorderedAccessViewGpuDescripror: {
+        case nvrhi::ObjectTypes::D3D12_UnorderedAccessViewGpuDescriptor: {
             TextureBindingKey key = TextureBindingKey(subresources, format);
             DescriptorIndex descriptorIndex;
             auto found = m_CustomUAVs.find(key);
@@ -164,7 +166,8 @@ namespace nvrhi::d3d12
         assert(subresource < subresourceOffsets.size());
 
 		UINT64 size = 0;
-        device->GetCopyableFootprints(&resourceDesc, subresource, 1, subresourceOffsets[subresource], &ret.footprint, nullptr, nullptr, &size);
+        device->GetCopyableFootprints(reinterpret_cast<D3D12_RESOURCE_DESC const*>(&resourceDesc), subresource, 1,
+            subresourceOffsets[subresource], &ret.footprint, nullptr, nullptr, &size);
         ret.offset = off_t(ret.footprint.Offset);
 		ret.size = size;
         return ret;
@@ -179,7 +182,7 @@ namespace nvrhi::d3d12
 
         // compute size of last subresource
         UINT64 lastSubresourceSize;
-        device->GetCopyableFootprints(&resourceDesc, lastSubresource, 1, 0,
+        device->GetCopyableFootprints(reinterpret_cast<D3D12_RESOURCE_DESC const*>(&resourceDesc), lastSubresource, 1, 0,
             nullptr, nullptr, nullptr, &lastSubresourceSize);
 
         return subresourceOffsets[lastSubresource] + lastSubresourceSize;
@@ -197,7 +200,7 @@ namespace nvrhi::d3d12
         for (UINT i = 0; i < lastSubresource + 1; i++)
         {
             UINT64 subresourceSize;
-            device->GetCopyableFootprints(&resourceDesc, i, 1, 0,
+            device->GetCopyableFootprints(reinterpret_cast<D3D12_RESOURCE_DESC const*>(&resourceDesc), i, 1, 0,
                 nullptr, nullptr, nullptr, &subresourceSize);
 
             subresourceOffsets[i] = baseOffset;
@@ -228,12 +231,12 @@ namespace nvrhi::d3d12
         }
     }
 
-    static D3D12_RESOURCE_DESC convertTextureDesc(const TextureDesc& d)
+    static D3D12_RESOURCE_DESC1 convertTextureDesc(const TextureDesc& d)
     {
         const auto& formatMapping = getDxgiFormatMapping(d.format);
         const FormatInfo& formatInfo = getFormatInfo(d.format);
 
-        D3D12_RESOURCE_DESC desc = {};
+        D3D12_RESOURCE_DESC1 desc = {};
         desc.Width = d.width;
         desc.Height = d.height;
         desc.MipLevels = UINT16(d.mipLevels);
@@ -308,7 +311,7 @@ namespace nvrhi::d3d12
 
     TextureHandle Device::createTexture(const TextureDesc & d)
     {
-        D3D12_RESOURCE_DESC rd = convertTextureDesc(d);
+        D3D12_RESOURCE_DESC1 rd = convertTextureDesc(d);
         D3D12_HEAP_PROPERTIES heapProps = {};
         D3D12_HEAP_FLAGS heapFlags = D3D12_HEAP_FLAG_NONE;
 
@@ -338,25 +341,56 @@ namespace nvrhi::d3d12
             return TextureHandle::Create(texture);
         }
 
+        D3D12_RESOURCE_STATES const initialState = convertResourceStates(d.initialState);
+        D3D12_BARRIER_LAYOUT const initialLayout = convertResourceStatesForEnhancedBarriers(d.initialState, true).layout;
+
         if (d.isTiled)
         {
-            hr = m_Context.device->CreateReservedResource(
-                &texture->resourceDesc,
-                convertResourceStates(d.initialState),
-                d.useClearValue ? &clearValue : nullptr,
-                IID_PPV_ARGS(&texture->resource));
+            if (m_EnhancedBarriersSupported)
+            {
+                hr = m_Context.device10->CreateReservedResource2(
+                    reinterpret_cast<D3D12_RESOURCE_DESC const*>(&texture->resourceDesc),
+                    initialLayout,
+                    d.useClearValue ? &clearValue : nullptr,
+                    nullptr,
+                    0, nullptr,
+                    IID_PPV_ARGS(&texture->resource));
+            }
+            else
+            {
+                hr = m_Context.device->CreateReservedResource(
+                    reinterpret_cast<D3D12_RESOURCE_DESC const*>(&texture->resourceDesc),
+                    initialState,
+                    d.useClearValue ? &clearValue : nullptr,
+                    IID_PPV_ARGS(&texture->resource));
+            }
         }
         else
         {
             heapProps.Type = D3D12_HEAP_TYPE_DEFAULT;
 
-            hr = m_Context.device->CreateCommittedResource(
-                &heapProps,
-                heapFlags,
-                &texture->resourceDesc,
-                convertResourceStates(d.initialState),
-                d.useClearValue ? &clearValue : nullptr,
-                IID_PPV_ARGS(&texture->resource));
+            if (m_EnhancedBarriersSupported)
+            {
+                hr = m_Context.device10->CreateCommittedResource3(
+                    &heapProps,
+                    heapFlags,
+                    &texture->resourceDesc,
+                    initialLayout,
+                    d.useClearValue ? &clearValue : nullptr,
+                    nullptr,
+                    0, nullptr,
+                    IID_PPV_ARGS(&texture->resource));
+            }
+            else
+            {
+                hr = m_Context.device->CreateCommittedResource(
+                    &heapProps,
+                    heapFlags,
+                    reinterpret_cast<D3D12_RESOURCE_DESC const*>(&texture->resourceDesc),
+                    initialState,
+                    d.useClearValue ? &clearValue : nullptr,
+                    IID_PPV_ARGS(&texture->resource));
+            }
         }
 
         if (FAILED(hr))
@@ -402,11 +436,25 @@ namespace nvrhi::d3d12
     {
         Texture* texture = checked_cast<Texture*>(_texture);
         
-        D3D12_RESOURCE_ALLOCATION_INFO allocInfo = m_Context.device->GetResourceAllocationInfo(1, 1, &texture->resourceDesc);
+        MemoryRequirements memReq{};
 
-        MemoryRequirements memReq;
-        memReq.alignment = allocInfo.Alignment;
-        memReq.size = allocInfo.SizeInBytes;
+        if (m_EnhancedBarriersSupported)
+        {
+            D3D12_RESOURCE_ALLOCATION_INFO1 allocInfo{};
+            m_Context.device8->GetResourceAllocationInfo2(1, 1, &texture->resourceDesc, &allocInfo);
+
+            memReq.alignment = allocInfo.Alignment;
+            memReq.size = allocInfo.SizeInBytes;
+        }
+        else
+        {
+            D3D12_RESOURCE_ALLOCATION_INFO allocInfo = m_Context.device->GetResourceAllocationInfo(
+                1, 1, reinterpret_cast<D3D12_RESOURCE_DESC const*>(&texture->resourceDesc));
+            
+            memReq.alignment = allocInfo.Alignment;
+            memReq.size = allocInfo.SizeInBytes;
+        }
+
         return memReq;
     }
 
@@ -422,14 +470,30 @@ namespace nvrhi::d3d12
             return false; // not supported
 
 
-        D3D12_CLEAR_VALUE clearValue = convertTextureClearValue(texture->desc);
+        D3D12_CLEAR_VALUE const clearValue = convertTextureClearValue(texture->desc);
+        D3D12_RESOURCE_STATES const initialState = convertResourceStates(texture->desc.initialState);
+        D3D12_BARRIER_LAYOUT const initialLayout = convertResourceStatesForEnhancedBarriers(texture->desc.initialState, true).layout;
 
-        HRESULT hr = m_Context.device->CreatePlacedResource(
-            heap->heap, offset,
-            &texture->resourceDesc,
-            convertResourceStates(texture->desc.initialState),
-            texture->desc.useClearValue ? &clearValue : nullptr,
-            IID_PPV_ARGS(&texture->resource));
+        HRESULT hr;
+        if (m_EnhancedBarriersSupported)
+        {
+            hr = m_Context.device10->CreatePlacedResource2(
+                heap->heap, offset,
+                &texture->resourceDesc,
+                initialLayout,
+                texture->desc.useClearValue ? &clearValue : nullptr,
+                0, nullptr,
+                IID_PPV_ARGS(&texture->resource));
+        }
+        else
+        {
+            hr = m_Context.device->CreatePlacedResource(
+                heap->heap, offset,
+                reinterpret_cast<D3D12_RESOURCE_DESC const*>(&texture->resourceDesc),
+                initialState,
+                texture->desc.useClearValue ? &clearValue : nullptr,
+                IID_PPV_ARGS(&texture->resource));
+        }
 
         if (FAILED(hr))
         {
@@ -458,7 +522,14 @@ namespace nvrhi::d3d12
 
         ID3D12Resource* pResource = static_cast<ID3D12Resource*>(_texture.pointer);
 
-        Texture* texture = new Texture(m_Context, m_Resources, desc, pResource->GetDesc());
+        D3D12_RESOURCE_DESC1 resourceDesc1{};
+        RefCountPtr<ID3D12Resource2> resource2;
+        if (pResource->QueryInterface(IID_PPV_ARGS(&resource2)))
+            resourceDesc1 = resource2->GetDesc1();
+        else
+            *reinterpret_cast<D3D12_RESOURCE_DESC*>(&resourceDesc1) = pResource->GetDesc();
+
+        Texture* texture = new Texture(m_Context, m_Resources, desc, resourceDesc1);
         texture->resource = pResource;
         texture->postCreate();
 
@@ -472,9 +543,7 @@ namespace nvrhi::d3d12
             std::wstring wname(desc.debugName.begin(), desc.debugName.end());
             resource->SetName(wname.c_str());
 #if NVRHI_WITH_AFTERMATH
-            // the driver will track the resource internally so don't need to keep the handle around
-            GFSDK_Aftermath_ResourceHandle resourceHandle = {};
-            GFSDK_Aftermath_DX12_RegisterResource(resource, &resourceHandle);
+            GFSDK_Aftermath_DX12_UpdateResourceInfo(resource);
 #endif
         }
 
@@ -487,7 +556,7 @@ namespace nvrhi::d3d12
         planeCount = m_Resources.getFormatPlaneCount(resourceDesc.Format);
     }
 
-    DescriptorIndex Texture::getClearMipLevelUAV(uint32_t mipLevel)
+    DescriptorIndex Texture::getClearMipLevelUAV(uint32_t mipLevel, Format interpretFormat)
     {
         assert(desc.isUAV);
 
@@ -498,7 +567,7 @@ namespace nvrhi::d3d12
 
         descriptorIndex = m_Resources.shaderResourceViewHeap.allocateDescriptor();
         TextureSubresourceSet subresources(mipLevel, 1, 0, TextureSubresourceSet::AllArraySlices);
-        createUAV(m_Resources.shaderResourceViewHeap.getCpuHandle(descriptorIndex).ptr, Format::UNKNOWN, TextureDimension::Unknown, subresources);
+        createUAV(m_Resources.shaderResourceViewHeap.getCpuHandle(descriptorIndex).ptr, interpretFormat, TextureDimension::Unknown, subresources);
         m_Resources.shaderResourceViewHeap.copyToShaderVisibleHeap(descriptorIndex);
         m_ClearMipLevelUAVs[mipLevel] = descriptorIndex;
 
@@ -556,7 +625,23 @@ namespace nvrhi::d3d12
         return planeCount;
     }
 
-    void Texture::createSRV(size_t descriptor, const Format format, TextureDimension dimension, TextureSubresourceSet subresources) const
+    // Map an nvrhi::ComponentSwizzle to a D3D12_SHADER_COMPONENT_MAPPING source selector.
+    static UINT toD3D12ComponentMapping(ComponentSwizzle s)
+    {
+        switch (s)
+        {
+        case ComponentSwizzle::R:    return D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_0;
+        case ComponentSwizzle::G:    return D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_1;
+        case ComponentSwizzle::B:    return D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_2;
+        case ComponentSwizzle::A:    return D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_3;
+        case ComponentSwizzle::Zero: return D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0;
+        case ComponentSwizzle::One:  return D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1;
+        default:                     return D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_0;
+        }
+    }
+
+    void Texture::createSRV(size_t descriptor, const Format format, TextureDimension dimension, TextureSubresourceSet subresources,
+        ComponentMapping componentMapping) const
     {
         subresources = subresources.resolve(desc, false);
 
@@ -566,7 +651,15 @@ namespace nvrhi::d3d12
         D3D12_SHADER_RESOURCE_VIEW_DESC viewDesc = {};
 
         viewDesc.Format = getDxgiFormatMapping(format == Format::UNKNOWN ? desc.format : format).srvFormat;
-        viewDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        // Identity maps to the default encoding (bit-identical to no swizzle); a
+        // non-identity mapping reinterprets the texture's channels for this SRV.
+        viewDesc.Shader4ComponentMapping = componentMapping.isIdentity()
+            ? D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING
+            : UINT(D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(
+                  toD3D12ComponentMapping(componentMapping.r),
+                  toD3D12ComponentMapping(componentMapping.g),
+                  toD3D12ComponentMapping(componentMapping.b),
+                  toD3D12ComponentMapping(componentMapping.a)));
 
         uint32_t planeSlice = (viewDesc.Format == DXGI_FORMAT_X24_TYPELESS_G8_UINT) ? 1 : 0;
 
@@ -643,7 +736,7 @@ namespace nvrhi::d3d12
 
         viewDesc.Format = getDxgiFormatMapping(format == Format::UNKNOWN ? desc.format : format).srvFormat;
 
-        switch (desc.dimension)
+        switch (dimension)
         {
         case TextureDimension::Texture1D:
             viewDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE1D;
@@ -881,11 +974,9 @@ namespace nvrhi::d3d12
     SamplerFeedbackTextureHandle Device::createSamplerFeedbackTexture(ITexture* pairedTexture, const SamplerFeedbackTextureDesc& desc)
     {
         Texture* texPair = checked_cast<Texture*>(pairedTexture);
-        TextureDesc descPair = texPair->desc;
-        D3D12_RESOURCE_DESC rdPair = texPair->resourceDesc;
+        TextureDesc const& descPair = texPair->desc;
 
-        D3D12_RESOURCE_DESC1 rdFeedback = {};
-        memcpy(&rdFeedback, &rdPair, sizeof(D3D12_RESOURCE_DESC));
+        D3D12_RESOURCE_DESC1 rdFeedback = texPair->resourceDesc;
         D3D12_HEAP_PROPERTIES heapPropsDefault = {};
         heapPropsDefault.Type = D3D12_HEAP_TYPE_DEFAULT;
         rdFeedback.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
@@ -905,16 +996,35 @@ namespace nvrhi::d3d12
         textureDesc.initialState = desc.initialState;
         textureDesc.keepInitialState = desc.keepInitialState;
 
-        SamplerFeedbackTexture* texture = new SamplerFeedbackTexture(m_Context, m_Resources, desc, textureDesc, pairedTexture);
+        SamplerFeedbackTexture* texture = new SamplerFeedbackTexture(m_Context, desc, textureDesc, pairedTexture);
 
-        HRESULT hr = m_Context.device8->CreateCommittedResource2(
-            &heapPropsDefault,
-            D3D12_HEAP_FLAG_NONE,
-            &rdFeedback,
-            convertResourceStates(desc.initialState),
-            nullptr, // clear value
-            nullptr,
-            IID_PPV_ARGS(&texture->resource));
+        D3D12_RESOURCE_STATES const initialState = convertResourceStates(desc.initialState);
+        D3D12_BARRIER_LAYOUT const initialLayout = convertResourceStatesForEnhancedBarriers(desc.initialState, true).layout;
+
+        HRESULT hr;
+        if (m_EnhancedBarriersSupported)
+        {
+            hr = m_Context.device10->CreateCommittedResource3(
+                &heapPropsDefault,
+                D3D12_HEAP_FLAG_NONE,
+                &rdFeedback,
+                initialLayout,
+                nullptr, // clear value
+                nullptr,
+                0, nullptr,
+                IID_PPV_ARGS(&texture->resource));
+        }
+        else
+        {
+            hr = m_Context.device8->CreateCommittedResource2(
+                &heapPropsDefault,
+                D3D12_HEAP_FLAG_NONE,
+                &rdFeedback,
+                initialState,
+                nullptr, // clear value
+                nullptr,
+                IID_PPV_ARGS(&texture->resource));
+        }
 
         if (FAILED(hr))
         {
@@ -956,7 +1066,7 @@ namespace nvrhi::d3d12
         textureDesc.initialState = ResourceStates::Unknown;
         textureDesc.keepInitialState = false;
 
-        SamplerFeedbackTexture* texture = new SamplerFeedbackTexture(m_Context, m_Resources, desc, textureDesc, pairedTexture);
+        SamplerFeedbackTexture* texture = new SamplerFeedbackTexture(m_Context, desc, textureDesc, pairedTexture);
         texture->resource = pResource;
 
         return SamplerFeedbackTextureHandle::Create(texture);
@@ -988,6 +1098,7 @@ namespace nvrhi::d3d12
             if (m_EnableAutomaticBarriers)
             {
                 requireTextureState(t, subresources, ResourceStates::RenderTarget);
+                m_BindingStatesDirty = true;
             }
             commitBarriers();
 
@@ -1006,6 +1117,7 @@ namespace nvrhi::d3d12
             if (m_EnableAutomaticBarriers)
             {
                 requireTextureState(t, subresources, ResourceStates::UnorderedAccess);
+                m_BindingStatesDirty = true;
             }
             commitBarriers();
 
@@ -1013,7 +1125,7 @@ namespace nvrhi::d3d12
 
             for (MipLevel mipLevel = subresources.baseMipLevel; mipLevel < subresources.baseMipLevel + subresources.numMipLevels; mipLevel++)
             {
-                DescriptorIndex index = t->getClearMipLevelUAV(mipLevel);
+                DescriptorIndex index = t->getClearMipLevelUAV(mipLevel, Format::UNKNOWN);
 
                 assert(index != c_InvalidDescriptorIndex);
 
@@ -1047,6 +1159,7 @@ namespace nvrhi::d3d12
         if (m_EnableAutomaticBarriers)
         {
             requireTextureState(t, subresources, ResourceStates::DepthWrite);
+            m_BindingStatesDirty = true;
         }
         commitBarriers();
 
@@ -1076,11 +1189,41 @@ namespace nvrhi::d3d12
     {
         Texture* t = checked_cast<Texture*>(_t);
 
-#ifdef _DEBUG
         const FormatInfo& formatInfo = getFormatInfo(t->desc.format);
+#ifdef _DEBUG
         assert(!formatInfo.hasDepth && !formatInfo.hasStencil);
         assert(t->desc.isUAV || t->desc.isRenderTarget);
 #endif
+
+        Format interpretFormat = t->desc.format;
+        if (t->desc.isTypeless)
+        {
+            if (!(formatInfo.hasDepth || formatInfo.hasStencil))
+            {
+                switch (formatInfo.bytesPerBlock)
+                {
+                    case 1:
+                        interpretFormat = Format::R8_UINT;
+                        break;
+                    case 2:
+                        interpretFormat = Format::R16_UINT;
+                        break;
+                    case 4:
+                        interpretFormat = Format::R32_UINT;
+                        break;
+                    case 8:
+                        interpretFormat = Format::RG32_UINT;
+                        break;
+                    case 12:
+                        interpretFormat = Format::RGB32_UINT;
+                        break;
+                    case 16:
+                        interpretFormat = Format::RGBA32_UINT;
+                        break;
+                }
+            }
+        }
+
         subresources = subresources.resolve(t->desc, false);
 
         uint32_t clearValues[4] = { clearColor, clearColor, clearColor, clearColor };
@@ -1092,6 +1235,7 @@ namespace nvrhi::d3d12
             if (m_EnableAutomaticBarriers)
             {
                 requireTextureState(t, subresources, ResourceStates::UnorderedAccess);
+                m_BindingStatesDirty = true;
             }
             commitBarriers();
 
@@ -1099,7 +1243,7 @@ namespace nvrhi::d3d12
 
             for (MipLevel mipLevel = subresources.baseMipLevel; mipLevel < subresources.baseMipLevel + subresources.numMipLevels; mipLevel++)
             {
-                DescriptorIndex index = t->getClearMipLevelUAV(mipLevel);
+                DescriptorIndex index = t->getClearMipLevelUAV(mipLevel, interpretFormat);
 
                 assert(index != c_InvalidDescriptorIndex);
 
@@ -1114,6 +1258,7 @@ namespace nvrhi::d3d12
             if (m_EnableAutomaticBarriers)
             {
                 requireTextureState(t, subresources, ResourceStates::RenderTarget);
+                m_BindingStatesDirty = true;
             }
             commitBarriers();
 
@@ -1141,6 +1286,13 @@ namespace nvrhi::d3d12
 
         commitDescriptorHeaps();
 
+        if (m_EnableAutomaticBarriers)
+        {
+            requireSamplerFeedbackTextureState(texture, nvrhi::ResourceStates::UnorderedAccess);
+            m_BindingStatesDirty = true;
+        }
+        commitBarriers();
+
         const UINT clearValue[4] = { 0xFF, 0xFF, 0xFF, 0xFF };
         m_ActiveCommandList->commandList->ClearUnorderedAccessViewUint(
             m_Resources.shaderResourceViewHeap.getGpuHandle(descriptorIndex),
@@ -1157,6 +1309,7 @@ namespace nvrhi::d3d12
         {
             requireBufferState(buffer, ResourceStates::ResolveDest);
             requireSamplerFeedbackTextureState(texture, ResourceStates::ResolveSource);
+            m_BindingStatesDirty = true;
         }
         commitBarriers();
 
@@ -1204,6 +1357,7 @@ namespace nvrhi::d3d12
         {
             requireTextureState(dst, TextureSubresourceSet(resolvedDstSlice.mipLevel, 1, resolvedDstSlice.arraySlice, 1), ResourceStates::CopyDest);
             requireTextureState(src, TextureSubresourceSet(resolvedSrcSlice.mipLevel, 1, resolvedSrcSlice.arraySlice, 1), ResourceStates::CopySource);
+            m_BindingStatesDirty = true;
         }
         commitBarriers();
 
@@ -1232,6 +1386,7 @@ namespace nvrhi::d3d12
         {
             requireTextureState(dst, TextureSubresourceSet(resolvedDstSlice.mipLevel, 1, resolvedDstSlice.arraySlice, 1), ResourceStates::CopyDest);
             requireBufferState(src->buffer, ResourceStates::CopySource);
+            m_BindingStatesDirty = true;
         }
         commitBarriers();
 
@@ -1276,6 +1431,7 @@ namespace nvrhi::d3d12
         {
             requireTextureState(src, TextureSubresourceSet(resolvedSrcSlice.mipLevel, 1, resolvedSrcSlice.arraySlice, 1), ResourceStates::CopySource);
             requireBufferState(dst->buffer, ResourceStates::CopyDest);
+            m_BindingStatesDirty = true;
         }
         commitBarriers();
 
@@ -1313,6 +1469,7 @@ namespace nvrhi::d3d12
         if (m_EnableAutomaticBarriers)
         {
             requireTextureState(dest, TextureSubresourceSet(mipLevel, 1, arraySlice, 1), ResourceStates::CopyDest);
+            m_BindingStatesDirty = true;
         }
         commitBarriers();
 
@@ -1325,6 +1482,9 @@ namespace nvrhi::d3d12
         uint64_t totalBytes;
 
         m_Context.device->GetCopyableFootprints(&resourceDesc, subresource, 1, 0, &footprint, &numRows, &rowSizeInBytes, &totalBytes);
+
+        if(rowPitch == 0)
+            rowPitch = rowSizeInBytes;
 
         void* cpuVA;
         ID3D12Resource* uploadBuffer;
@@ -1386,6 +1546,7 @@ namespace nvrhi::d3d12
         {
             requireTextureState(_dest, dstSubresources, ResourceStates::ResolveDest);
             requireTextureState(_src, srcSubresources, ResourceStates::ResolveSource);
+            m_BindingStatesDirty = true;
         }
         commitBarriers();
 

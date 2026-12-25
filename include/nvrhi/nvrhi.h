@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <cmath>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -64,7 +65,7 @@ namespace nvrhi
 {
     // Version of the public API provided by NVRHI.
     // Increment this when any changes to the API are made.
-    static constexpr uint32_t c_HeaderVersion = 18;
+    static constexpr uint32_t c_HeaderVersion = 27;
 
     // Verifies that the version of the implementation matches the version of the header.
     // Returns true if they match. Use this when initializing apps using NVRHI as a shared library.
@@ -160,8 +161,9 @@ namespace nvrhi
     // (Draxor fork, M5) the ETC2 / EAC / ASTC formats at the end of Format: code that uses them checks this
 #define NVRHI_HAS_MOBILE_FORMATS 1
 // (Draxor fork, mobile) Explicit render passes with load / store ops, and transient (tile-only) attachments:
-// ICommandList::beginRenderPass / endRenderPass, RenderPassDesc, TextureDesc::isTransient
-#define NVRHI_HAS_EXPLICIT_RENDER_PASSES 1
+// ICommandList::beginExplicitRenderPass / endExplicitRenderPass, RenderPassDesc, TextureDesc::isTransient.
+// 2 since the fork moved onto upstream's dynamic rendering (1 named them beginRenderPass / endRenderPass).
+#define NVRHI_HAS_EXPLICIT_RENDER_PASSES 2
     enum class Format : uint8_t
     {
         UNKNOWN,
@@ -187,8 +189,10 @@ namespace nvrhi
         RGBA8_UNORM,
         RGBA8_SNORM,
         BGRA8_UNORM,
+        BGRX8_UNORM,
         SRGBA8_UNORM,
         SBGRA8_UNORM,
+        SBGRX8_UNORM,
         R10G10B10A2_UNORM,
         R11G11B10_FLOAT,
         RG16_UINT,
@@ -377,24 +381,28 @@ namespace nvrhi
         VertexBuffer                = 0x00000004,
         IndexBuffer                 = 0x00000008,
         IndirectArgument            = 0x00000010,
-        ShaderResource              = 0x00000020,
-        UnorderedAccess             = 0x00000040,
-        RenderTarget                = 0x00000080,
-        DepthWrite                  = 0x00000100,
-        DepthRead                   = 0x00000200,
-        StreamOut                   = 0x00000400,
-        CopyDest                    = 0x00000800,
-        CopySource                  = 0x00001000,
-        ResolveDest                 = 0x00002000,
-        ResolveSource               = 0x00004000,
-        Present                     = 0x00008000,
-        AccelStructRead             = 0x00010000,
-        AccelStructWrite            = 0x00020000,
-        AccelStructBuildInput       = 0x00040000,
-        AccelStructBuildBlas        = 0x00080000,
-        ShadingRateSurface          = 0x00100000,
-        OpacityMicromapWrite        = 0x00200000,
-        OpacityMicromapBuildInput   = 0x00400000,
+        PixelShaderResource         = 0x00000020,
+        NonPixelShaderResource      = 0x00000040,
+        ShaderResource              = PixelShaderResource | NonPixelShaderResource,
+        UnorderedAccess             = 0x00000080,
+        RenderTarget                = 0x00000100,
+        DepthWrite                  = 0x00000200,
+        DepthRead                   = 0x00000400,
+        StreamOut                   = 0x00000800,
+        CopyDest                    = 0x00001000,
+        CopySource                  = 0x00002000,
+        ResolveDest                 = 0x00004000,
+        ResolveSource               = 0x00008000,
+        Present                     = 0x00010000,
+        AccelStructRead             = 0x00020000,
+        AccelStructWrite            = 0x00040000,
+        AccelStructBuildInput       = 0x00080000,
+        AccelStructBuildBlas        = 0x00100000,
+        ShadingRateSurface          = 0x00200000,
+        OpacityMicromapWrite        = 0x00400000,
+        OpacityMicromapBuildInput   = 0x00800000,
+        ConvertCoopVecMatrixInput   = 0x01000000,
+        ConvertCoopVecMatrixOutput  = 0x02000000,
     };
 
     NVRHI_ENUM_CLASS_FLAG_OPERATORS(ResourceStates)
@@ -423,6 +431,87 @@ namespace nvrhi
 
     NVRHI_ENUM_CLASS_FLAG_OPERATORS(SharedResourceFlags)
 
+    // Per-output-component source selector for an SRV, mirroring
+    // D3D12_SHADER_COMPONENT_MAPPING / VkComponentSwizzle. For each shader-visible
+    // component (r,g,b,a) it names which source channel it reads (or a constant).
+    enum class ComponentSwizzle : uint8_t
+    {
+        R = 0,
+        G = 1,
+        B = 2,
+        A = 3,
+        Zero = 4,
+        One = 5,
+    };
+
+    // A 4-channel SRV component mapping. The default is identity (r<-R, g<-G, ...),
+    // which every backend encodes to its native "default mapping" so behavior is
+    // bit-identical to no swizzle. Used to reinterpret a texture's channels at the
+    // view level, e.g. to sample a BC5 (2-channel) map as if it were a packed
+    // RGBA layout. NOTE: D3D11 SRVs have no component-mapping field, so a
+    // non-identity mapping is unsupported there (the backend warns and ignores it).
+    struct ComponentMapping
+    {
+        ComponentSwizzle r = ComponentSwizzle::R;
+        ComponentSwizzle g = ComponentSwizzle::G;
+        ComponentSwizzle b = ComponentSwizzle::B;
+        ComponentSwizzle a = ComponentSwizzle::A;
+
+        constexpr bool isIdentity() const
+        {
+            return r == ComponentSwizzle::R && g == ComponentSwizzle::G
+                && b == ComponentSwizzle::B && a == ComponentSwizzle::A;
+        }
+        constexpr bool operator==(const ComponentMapping& o) const
+        {
+            return r == o.r && g == o.g && b == o.b && a == o.a;
+        }
+        constexpr bool operator!=(const ComponentMapping& o) const { return !(*this == o); }
+
+        // Pack into 16 bits (3 bits per channel) for compact storage in BindingSetItem.
+        constexpr uint16_t pack() const
+        {
+            return uint16_t(uint32_t(r) | (uint32_t(g) << 3) | (uint32_t(b) << 6) | (uint32_t(a) << 9));
+        }
+        static constexpr ComponentMapping unpack(uint16_t v)
+        {
+            return ComponentMapping{
+                ComponentSwizzle(v & 0x7),
+                ComponentSwizzle((v >> 3) & 0x7),
+                ComponentSwizzle((v >> 6) & 0x7),
+                ComponentSwizzle((v >> 9) & 0x7) };
+        }
+
+        constexpr ComponentMapping& setR(ComponentSwizzle v) { r = v; return *this; }
+        constexpr ComponentMapping& setG(ComponentSwizzle v) { g = v; return *this; }
+        constexpr ComponentMapping& setB(ComponentSwizzle v) { b = v; return *this; }
+        constexpr ComponentMapping& setA(ComponentSwizzle v) { a = v; return *this; }
+    };
+
+    // pack() only uses bits 0-11, so bit 15 marks a BindingSetItem's mapping as
+    // explicitly set rather than inherited from the texture.
+    constexpr uint16_t c_ComponentMappingExplicit = 0x8000;
+
+    // Encodes a BindingSetItem override; std::nullopt means "inherit the texture's default".
+    constexpr uint16_t packComponentMapping(std::optional<ComponentMapping> mapping)
+    {
+        return mapping ? uint16_t(mapping->pack() | c_ComponentMappingExplicit) : uint16_t(0);
+    }
+
+    // An explicit binding-level mapping replaces the texture's default, which lets a
+    // binding request identity even when the texture carries a non-identity default.
+    constexpr ComponentMapping resolveComponentMapping(uint16_t overrideMapping, const ComponentMapping& textureDefault)
+    {
+        return (overrideMapping & c_ComponentMappingExplicit)
+            ? ComponentMapping::unpack(overrideMapping)
+            : textureDefault;
+    }
+
+    constexpr ComponentMapping resolveComponentMapping(std::optional<ComponentMapping> overrideMapping, const ComponentMapping& textureDefault)
+    {
+        return overrideMapping ? *overrideMapping : textureDefault;
+    }
+
     struct TextureDesc
     {
         uint32_t width = 1;
@@ -435,6 +524,12 @@ namespace nvrhi
         Format format = Format::UNKNOWN;
         TextureDimension dimension = TextureDimension::Texture2D;
         std::string debugName;
+
+        // Default SRV component mapping for views of this texture. Identity unless
+        // an SRV BindingSetItem overrides it. Lets a texture carry a channel
+        // reinterpretation (e.g. BC5 packed as RGBA) without every binding site
+        // having to specify it.
+        ComponentMapping defaultComponentMapping;
 
         bool isShaderResource = true; // Note: isShaderResource is initialized to 'true' for backward compatibility
         bool isRenderTarget = false;
@@ -474,6 +569,7 @@ namespace nvrhi
         constexpr TextureDesc& setSampleCount(uint32_t value) { sampleCount = value; return *this; }
         constexpr TextureDesc& setSampleQuality(uint32_t value) { sampleQuality = value; return *this; }
         constexpr TextureDesc& setFormat(Format value) { format = value; return *this; }
+        constexpr TextureDesc& setDefaultComponentMapping(ComponentMapping value) { defaultComponentMapping = value; return *this; }
         constexpr TextureDesc& setDimension(TextureDimension value) { dimension = value; return *this; }
                   TextureDesc& setDebugName(const std::string& value) { debugName = value; return *this; }
         constexpr TextureDesc& setIsRenderTarget(bool value) { isRenderTarget = value; return *this; }
@@ -485,7 +581,15 @@ namespace nvrhi
         constexpr TextureDesc& setInitialState(ResourceStates value) { initialState = value; return *this; }
         constexpr TextureDesc& setKeepInitialState(bool value) { keepInitialState = value; return *this; }
         constexpr TextureDesc& setSharedResourceFlags(SharedResourceFlags value) { sharedResourceFlags = value; return *this; }
-        constexpr TextureDesc& setIsTransient(bool value) { isTransient = value; return *this; }
+        constexpr TextureDesc& setIsTransient(bool value) { isTransient = value; return *this; } // (Draxor fork)
+        
+        // Equivalent to .setInitialState(_initialState).setKeepInitialState(true)
+        constexpr TextureDesc& enableAutomaticStateTracking(ResourceStates _initialState)
+        {
+            initialState = _initialState;
+            keepInitialState = true;
+            return *this;
+        }
     };
 
     // Describes a 2D or 3D section of a single mip level, single array slice of a texture.
@@ -565,7 +669,8 @@ namespace nvrhi
 
         // Similar to getNativeObject, returns a native view for a specified set of subresources. Returns nullptr if unavailable.
         // TODO: on D3D12, the views might become invalid later if the view heap is grown/reallocated, we should do something about that.
-        virtual Object getNativeView(ObjectType objectType, Format format = Format::UNKNOWN, TextureSubresourceSet subresources = AllSubresources, TextureDimension dimension = TextureDimension::Unknown, bool isReadOnlyDSV = false) = 0;
+        // 'overrideComponentMapping' applies to SRV object types only; std::nullopt uses the texture's defaultComponentMapping.
+        virtual Object getNativeView(ObjectType objectType, Format format = Format::UNKNOWN, TextureSubresourceSet subresources = AllSubresources, TextureDimension dimension = TextureDimension::Unknown, bool isReadOnlyDSV = false, std::optional<ComponentMapping> overrideComponentMapping = std::nullopt) = 0;
     };
     typedef RefCountPtr<ITexture> TextureHandle;
 
@@ -741,6 +846,14 @@ namespace nvrhi
         constexpr BufferDesc& setInitialState(ResourceStates value) { initialState = value; return *this; }
         constexpr BufferDesc& setKeepInitialState(bool value) { keepInitialState = value; return *this; }
         constexpr BufferDesc& setCpuAccess(CpuAccessMode value) { cpuAccess = value; return *this; }
+
+        // Equivalent to .setInitialState(_initialState).setKeepInitialState(true)
+        constexpr BufferDesc& enableAutomaticStateTracking(ResourceStates _initialState)
+        {
+            initialState = _initialState;
+            keepInitialState = true;
+            return *this;
+        }
     };
 
     struct BufferRange
@@ -953,7 +1066,7 @@ namespace nvrhi
     enum class BlendOp : uint8_t
     {
         Add = 1,
-        Subrtact = 2,
+        Subtract = 2,
         ReverseSubtract = 3,
         Min = 4,
         Max = 5
@@ -1319,9 +1432,9 @@ namespace nvrhi
         FramebufferDesc& setShadingRateAttachment(ITexture* texture, TextureSubresourceSet subresources) { shadingRateAttachment = FramebufferAttachment().setTexture(texture).setSubresources(subresources); return *this; }
     };
 
-    // (Draxor fork) What an explicit render pass does with an attachment as it begins and as it ends
-    // (ICommandList::beginRenderPass). On a tile-based GPU, Load and Store move the attachment between memory and the
-    // tile; Clear and DontCare at the start, DontCare at the end, don't.
+    // (Draxor fork) What an explicit render pass (ICommandList::beginExplicitRenderPass) does with an attachment as it
+    // begins and as it ends. On a tile-based GPU, Load and Store move the attachment between memory and the tile;
+    // Clear and DontCare at the start, and DontCare at the end, don't.
     enum class LoadOp : uint8_t
     {
         Load,       // the contents from before the pass
@@ -1341,7 +1454,7 @@ namespace nvrhi
         StoreOp storeOp = StoreOp::Store;
         Color clearColor;           // LoadOp::Clear of a colour attachment (float formats)
         float clearDepth = 1.f;     // LoadOp::Clear of the depth attachment
-        uint8_t clearStencil = 0;   // stencilLoadOp Clear
+        uint8_t clearStencil = 0;   // RenderPassDesc::stencilLoadOp Clear
 
         constexpr RenderPassAttachment& setLoadOp(LoadOp value) { loadOp = value; return *this; }
         constexpr RenderPassAttachment& setStoreOp(StoreOp value) { storeOp = value; return *this; }
@@ -1385,6 +1498,11 @@ namespace nvrhi
         }
         bool operator!=(const FramebufferInfo& other) const { return !(*this == other); }
 
+        FramebufferInfo& addColorFormat(Format format) { colorFormats.push_back(format); return *this; }
+        FramebufferInfo& setDepthFormat(Format format) { depthFormat = format; return *this; }
+        FramebufferInfo& setSampleCount(uint32_t count) { sampleCount = count; return *this; }
+        FramebufferInfo& setSampleQuality(uint32_t quality) { sampleQuality = quality; return *this; }
+
     private:
         static bool formatsEqual(const static_vector<Format, c_MaxRenderTargets>& a, const static_vector<Format, c_MaxRenderTargets>& b)
         {
@@ -1394,16 +1512,19 @@ namespace nvrhi
         }
     };
 
-    // An extended version of FramebufferInfo that also contains the 'width' and 'height' members.
-    // It is provided mostly for backward compatibility and convenience reasons, as previously these members
-    // were available in the regular FramebufferInfo structure.
+    // An extended version of FramebufferInfo that also contains the framebuffer dimensions.
     struct FramebufferInfoEx : FramebufferInfo
     {
         uint32_t width = 0;
         uint32_t height = 0;
+        uint32_t arraySize = 1;
 
         FramebufferInfoEx() = default;
         NVRHI_API FramebufferInfoEx(const FramebufferDesc& desc);
+
+        FramebufferInfoEx& setWidth(uint32_t value) { width = value; return *this; }
+        FramebufferInfoEx& setHeight(uint32_t value) { height = value; return *this; }
+        FramebufferInfoEx& setArraySize(uint32_t value) { arraySize = value; return *this; }
 
         [[nodiscard]] Viewport getViewport(float minZ = 0.f, float maxZ = 1.f) const
         {
@@ -1437,6 +1558,7 @@ namespace nvrhi
             None = 0,
             FastTrace = 1,
             FastBuild = 2,
+            AllowCompaction = 4
         };
 
         NVRHI_ENUM_CLASS_FLAG_OPERATORS(OpacityMicromapBuildFlags)
@@ -1756,6 +1878,13 @@ namespace nvrhi
 
         NVRHI_ENUM_CLASS_FLAG_OPERATORS(AccelStructBuildFlags)
 
+        struct AccelStructPrebuildInfo
+        {
+            uint64_t resultBytes = 0;
+            uint64_t scratchBytes = 0;
+            uint64_t updateScratchBytes = 0;
+        };
+
         struct AccelStructDesc
         {
             size_t topLevelMaxInstances = 0; // only applies when isTopLevel = true
@@ -1911,7 +2040,7 @@ namespace nvrhi
                 uint64_t inIndirectArgsOffsetInBytes = 0;               // Offset (in bytes) to where the descriptor array starts inIndirectArgsBuffer
 
                 // In/Out Resources
-                IBuffer* inOutAddressesBuffer = nullptr;                // Array of addresseses of CLAS, CLAS Templates, or BLAS
+                IBuffer* inOutAddressesBuffer = nullptr;                // Array of addresses of CLAS, CLAS Templates, or BLAS
                 uint64_t inOutAddressesOffsetInBytes = 0;               // Offset (in bytes) to where the addresses array starts in inOutAddressesBuffer
 
                 // Output Resources
@@ -2013,6 +2142,8 @@ namespace nvrhi
     static_assert(sizeof(BindingLayoutItem) == 8, "sizeof(BindingLayoutItem) is supposed to be 8 bytes");
 
     // Describes compile-time settings for HLSL -> SPIR-V register allocation.
+    // (Draxor fork) All zero by default: Draxor compiles HLSL to SPIR-V without the -fvk-[stbu]-shift options, so a
+    // register's Vulkan binding is its HLSL register number. Upstream's defaults are 0 / 128 / 256 / 384.
     struct VulkanBindingOffsets
     {
         uint32_t shaderResource = 0;
@@ -2030,10 +2161,11 @@ namespace nvrhi
     {
         ShaderType visibility = ShaderType::None;
 
-        // In DX12, this controls the register space of the bindings
-        // In Vulkan, DXC maps register spaces to descriptor sets by default, so this can be used to
+        // On DX11, the registerSpace is ignored, and all bindings are placed in the same space.
+        // On DX12, it controls the register space of the bindings.
+        // On Vulkan, DXC maps register spaces to descriptor sets by default, so this can be used to
         // determine the descriptor set index for the binding layout.
-        // In order to use this behaviour, you must set `registerSpaceIsDescriptorSet` to true.  See below.
+        // In order to use this behavior, you must set `registerSpaceIsDescriptorSet` to true. See below.
         uint32_t registerSpace = 0;
 
         // This flag controls the behavior for pipelines that use multiple binding layouts.
@@ -2054,6 +2186,8 @@ namespace nvrhi
         BindingLayoutDesc& setVisibility(ShaderType value) { visibility = value; return *this; }
         BindingLayoutDesc& setRegisterSpace(uint32_t value) { registerSpace = value; return *this; }
         BindingLayoutDesc& setRegisterSpaceIsDescriptorSet(bool value) { registerSpaceIsDescriptorSet = value; return *this; }
+        // Shortcut for .setRegisterSpace(value).setRegisterSpaceIsDescriptorSet(true)
+        BindingLayoutDesc& setRegisterSpaceAndDescriptorSet(uint32_t value) { registerSpace = value; registerSpaceIsDescriptorSet = true; return *this; }
         BindingLayoutDesc& addItem(const BindingLayoutItem& value) { bindings.push_back(value); return *this; }
         BindingLayoutDesc& setBindingOffsets(const VulkanBindingOffsets& value) { bindingOffsets = value; return *this; }
     };
@@ -2066,15 +2200,43 @@ namespace nvrhi
     // with the table type (SRV or UAV) derived from the resource type assigned to each space.
     struct BindlessLayoutDesc
     {
+
+        // BindlessDescriptorType bridges the DX12 and Vulkan in supporting HLSL ResourceDescriptorHeap and SamplerDescriptorHeap
+        // For DX12: 
+        // - MutableSrvUavCbv, MutableCounters will enable D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED for the Root Signature
+        // - MutableSampler will enable D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED for the Root Signature
+        // - The BindingLayout will be ignored in terms of setting a descriptor set. DescriptorIndexing should use GetDescriptorIndexInHeap()
+        // For Vulkan:
+        // - The type corresponds to the SPIR-V bindings which map to ResourceDescriptorHeap and SamplerDescriptorHeap
+        // - The shader needs to be compiled with the same descriptor set index as is passed into setState
+        // https://github.com/microsoft/DirectXShaderCompiler/blob/main/docs/SPIR-V.rst#resourcedescriptorheaps-samplerdescriptorheaps
+        enum class LayoutType
+        {
+            Immutable = 0,      // Must use registerSpaces to define a fixed descriptor type
+
+            MutableSrvUavCbv,   // Corresponds to SPIR-V binding -fvk-bind-resource-heap (Counter resources ResourceDescriptorHeap)
+                                // Valid descriptor types: Texture_SRV, Texture_UAV, TypedBuffer_SRV, TypedBuffer_UAV,
+                                // StructuredBuffer_SRV, StructuredBuffer_UAV, RawBuffer_SRV, RawBuffer_UAV, ConstantBuffer
+
+            MutableCounters,    // Corresponds to SPIR-V binding -fvk-bind-counter-heap (Counter resources accessed via ResourceDescriptorHeap)
+                                // Valid descriptor types: StructuredBuffer_UAV
+
+            MutableSampler,     // Corresponds to SPIR-V binding -fvk-bind-sampler-heap (SamplerDescriptorHeap)
+                                // Valid descriptor types: Sampler
+        };
+
         ShaderType visibility = ShaderType::None;
         uint32_t firstSlot = 0;
         uint32_t maxCapacity = 0;
         static_vector<BindingLayoutItem, c_MaxBindlessRegisterSpaces> registerSpaces;
 
+        LayoutType layoutType = LayoutType::Immutable;
+
         BindlessLayoutDesc& setVisibility(ShaderType value) { visibility = value; return *this; }
         BindlessLayoutDesc& setFirstSlot(uint32_t value) { firstSlot = value; return *this; }
         BindlessLayoutDesc& setMaxCapacity(uint32_t value) { maxCapacity = value; return *this; }
         BindlessLayoutDesc& addRegisterSpace(const BindingLayoutItem& value) { registerSpaces.push_back(value); return *this; }
+        BindlessLayoutDesc& setLayoutType(LayoutType value) { layoutType = value; return *this; }
     };
 
     class IBindingLayout : public IResource
@@ -2108,9 +2270,12 @@ namespace nvrhi
         Format format              : 8; // valid for Texture_SRV, Texture_UAV, Buffer_SRV, Buffer_UAV
         uint8_t unused             : 8;
 
-        uint32_t unused2; // padding
+        // Packed ComponentMapping for Texture_SRV; 0 inherits the texture's
+        // defaultComponentMapping. See resolveComponentMapping().
+        uint16_t overrideComponentMapping;
+        uint16_t unused2; // padding
 
-        union 
+        union
         {
             TextureSubresourceSet subresources; // valid for Texture_SRV, Texture_UAV
             BufferRange range; // valid for Buffer_SRV, Buffer_UAV, ConstantBuffer
@@ -2128,6 +2293,7 @@ namespace nvrhi
                 && type == b.type
                 && dimension == b.dimension
                 && format == b.format
+                && overrideComponentMapping == b.overrideComponentMapping
                 && rawData[0] == b.rawData[0]
                 && rawData[1] == b.rawData[1];
         }
@@ -2155,12 +2321,14 @@ namespace nvrhi
             result.rawData[0] = 0;
             result.rawData[1] = 0;
             result.unused = 0;
+            result.overrideComponentMapping = 0;
             result.unused2 = 0;
             return result;
         }
 
         static BindingSetItem Texture_SRV(uint32_t slot, ITexture* texture, Format format = Format::UNKNOWN,
-            TextureSubresourceSet subresources = AllSubresources, TextureDimension dimension = TextureDimension::Unknown)
+            TextureSubresourceSet subresources = AllSubresources, TextureDimension dimension = TextureDimension::Unknown,
+            std::optional<ComponentMapping> overrideComponentMapping = std::nullopt)
         {
             BindingSetItem result;
             result.slot = slot;
@@ -2171,6 +2339,7 @@ namespace nvrhi
             result.dimension = dimension;
             result.subresources = subresources;
             result.unused = 0;
+            result.overrideComponentMapping = packComponentMapping(overrideComponentMapping);
             result.unused2 = 0;
             return result;
         }
@@ -2188,6 +2357,7 @@ namespace nvrhi
             result.dimension = dimension;
             result.subresources = subresources;
             result.unused = 0;
+            result.overrideComponentMapping = 0;
             result.unused2 = 0;
             return result;
         }
@@ -2203,6 +2373,7 @@ namespace nvrhi
             result.dimension = TextureDimension::Unknown;
             result.range = range;
             result.unused = 0;
+            result.overrideComponentMapping = 0;
             result.unused2 = 0;
             return result;
         }
@@ -2218,6 +2389,7 @@ namespace nvrhi
             result.dimension = TextureDimension::Unknown;
             result.range = range;
             result.unused = 0;
+            result.overrideComponentMapping = 0;
             result.unused2 = 0;
             return result;
         }
@@ -2235,6 +2407,7 @@ namespace nvrhi
             result.dimension = TextureDimension::Unknown;
             result.range = range;
             result.unused = 0;
+            result.overrideComponentMapping = 0;
             result.unused2 = 0;
             return result;
         }
@@ -2251,6 +2424,7 @@ namespace nvrhi
             result.rawData[0] = 0;
             result.rawData[1] = 0;
             result.unused = 0;
+            result.overrideComponentMapping = 0;
             result.unused2 = 0;
             return result;
         }
@@ -2267,6 +2441,7 @@ namespace nvrhi
             result.rawData[0] = 0;
             result.rawData[1] = 0;
             result.unused = 0;
+            result.overrideComponentMapping = 0;
             result.unused2 = 0;
             return result;
         }
@@ -2282,6 +2457,7 @@ namespace nvrhi
             result.dimension = TextureDimension::Unknown;
             result.range = range;
             result.unused = 0;
+            result.overrideComponentMapping = 0;
             result.unused2 = 0;
             return result;
         }
@@ -2297,6 +2473,7 @@ namespace nvrhi
             result.dimension = TextureDimension::Unknown;
             result.range = range;
             result.unused = 0;
+            result.overrideComponentMapping = 0;
             result.unused2 = 0;
             return result;
         }
@@ -2312,6 +2489,7 @@ namespace nvrhi
             result.dimension = TextureDimension::Unknown;
             result.range = range;
             result.unused = 0;
+            result.overrideComponentMapping = 0;
             result.unused2 = 0;
             return result;
         }
@@ -2327,6 +2505,7 @@ namespace nvrhi
             result.dimension = TextureDimension::Unknown;
             result.range = range;
             result.unused = 0;
+            result.overrideComponentMapping = 0;
             result.unused2 = 0;
             return result;
         }
@@ -2343,6 +2522,7 @@ namespace nvrhi
             result.range.byteOffset = 0;
             result.range.byteSize = byteSize;
             result.unused = 0;
+            result.overrideComponentMapping = 0;
             result.unused2 = 0;
             return result;
         }
@@ -2358,6 +2538,7 @@ namespace nvrhi
             result.dimension = TextureDimension::Unknown;
             result.subresources = AllSubresources;
             result.unused = 0;
+            result.overrideComponentMapping = 0;
             result.unused2 = 0;
             return result;
         }
@@ -2367,12 +2548,21 @@ namespace nvrhi
         BindingSetItem& setDimension(TextureDimension value) { dimension = value; return *this; }
         BindingSetItem& setSubresources(TextureSubresourceSet value) { subresources = value; return *this; }
         BindingSetItem& setRange(BufferRange value) { range = value; return *this; }
+
+        // Overrides the texture's defaultComponentMapping for this binding, including
+        // when 'value' is identity -- pass ComponentMapping() to force identity and
+        // std::nullopt to inherit. Only valid on Texture_SRV.
+        BindingSetItem& setOverrideComponentMapping(std::optional<ComponentMapping> value)
+        {
+            overrideComponentMapping = packComponentMapping(value);
+            return *this;
+        }
     };
 
     // verify the packing of BindingSetItem for good alignment
     static_assert(sizeof(BindingSetItem) == 40, "sizeof(BindingSetItem) is supposed to be 40 bytes");
 
-    // Describes a set of bindings corresponding to one binidng layout
+    // Describes a set of bindings corresponding to one binding layout
     struct BindingSetDesc
     {
         std::vector<BindingSetItem> bindings;
@@ -2540,8 +2730,9 @@ namespace nvrhi
 
         BindingLayoutVector bindingLayouts;
 
-		// NOTE: Added by Hazel
-		bool dynamicLineWidth = false;
+        // (Draxor fork) Vulkan: the line width is dynamic state (GraphicsState::lineWidth) instead of 1. Widths other
+        // than 1 need the device's wideLines feature. Ignored by D3D11 / D3D12, which only draw 1-pixel lines.
+        bool dynamicLineWidth = false;
         
         GraphicsPipelineDesc& setPrimType(PrimitiveType value) { primType = value; return *this; }
         GraphicsPipelineDesc& setPatchControlPoints(uint32_t value) { patchControlPoints = value; return *this; }
@@ -2557,6 +2748,7 @@ namespace nvrhi
         GraphicsPipelineDesc& setRenderState(const RenderState& value) { renderState = value; return *this; }
         GraphicsPipelineDesc& setVariableRateShadingState(const VariableRateShadingState& value) { shadingRateState = value; return *this; }
         GraphicsPipelineDesc& addBindingLayout(IBindingLayout* layout) { bindingLayouts.push_back(layout); return *this; }
+        GraphicsPipelineDesc& setDynamicLineWidth(bool value) { dynamicLineWidth = value; return *this; }
     };
 
     class IGraphicsPipeline : public IResource
@@ -2676,7 +2868,6 @@ namespace nvrhi
         VariableRateShadingState shadingRateState;
         Color blendConstantColor{};
         uint8_t dynamicStencilRefValue = 0;
-		float lineWidth = 0.0f;
 
         BindingSetVector bindings;
 
@@ -2684,6 +2875,10 @@ namespace nvrhi
         IndexBufferBinding indexBuffer;
 
         IBuffer* indirectParams = nullptr;
+        IBuffer* indirectCountBuffer = nullptr;
+
+        // (Draxor fork) The line width of a pipeline made with GraphicsPipelineDesc::dynamicLineWidth (0 means 1)
+        float lineWidth = 0.f;
 
         GraphicsState& setPipeline(IGraphicsPipeline* value) { pipeline = value; return *this; }
         GraphicsState& setFramebuffer(IFramebuffer* value) { framebuffer = value; return *this; }
@@ -2695,6 +2890,8 @@ namespace nvrhi
         GraphicsState& addVertexBuffer(const VertexBufferBinding& value) { vertexBuffers.push_back(value); return *this; }
         GraphicsState& setIndexBuffer(const IndexBufferBinding& value) { indexBuffer = value; return *this; }
         GraphicsState& setIndirectParams(IBuffer* value) { indirectParams = value; return *this; }
+        GraphicsState& setIndirectCountBuffer(IBuffer* value) { indirectCountBuffer = value; return *this; }
+        GraphicsState& setLineWidth(float value) { lineWidth = value; return *this; }
     };
 
     struct DrawArguments
@@ -2777,6 +2974,7 @@ namespace nvrhi
         BindingSetVector bindings;
 
         IBuffer* indirectParams = nullptr;
+        IBuffer* indirectCountBuffer = nullptr;
 
         MeshletState& setPipeline(IMeshletPipeline* value) { pipeline = value; return *this; }
         MeshletState& setFramebuffer(IFramebuffer* value) { framebuffer = value; return *this; }
@@ -2784,6 +2982,7 @@ namespace nvrhi
         MeshletState& setBlendColor(const Color& value) { blendConstantColor = value; return *this; }
         MeshletState& addBindingSet(IBindingSet* value) { bindings.push_back(value); return *this; }
         MeshletState& setIndirectParams(IBuffer* value) { indirectParams = value; return *this; }
+        MeshletState& setIndirectCountBuffer(IBuffer* value) { indirectCountBuffer = value; return *this; }
         MeshletState& setDynamicStencilRefValue(uint8_t value) { dynamicStencilRefValue = value; return *this; }
     };
 
@@ -2830,6 +3029,7 @@ namespace nvrhi
             uint32_t maxAttributeSize = sizeof(float) * 2; // typical case: float2 uv;
             uint32_t maxRecursionDepth = 1;
             int32_t hlslExtensionsUAV = -1;
+            bool allowOpacityMicromaps = false;
 
             PipelineDesc& addShader(const PipelineShaderDesc& value) { shaders.push_back(value); return *this; }
             PipelineDesc& addHitGroup(const PipelineHitGroupDesc& value) { hitGroups.push_back(value); return *this; }
@@ -2838,13 +3038,44 @@ namespace nvrhi
             PipelineDesc& setMaxAttributeSize(uint32_t value) { maxAttributeSize = value; return *this; }
             PipelineDesc& setMaxRecursionDepth(uint32_t value) { maxRecursionDepth = value; return *this; }
             PipelineDesc& setHlslExtensionsUAV(int32_t value) { hlslExtensionsUAV = value; return *this; }
+            PipelineDesc& setAllowOpacityMicromaps(bool value) { allowOpacityMicromaps = value; return *this; }
         };
 
         class IPipeline;
 
+        struct ShaderTableDesc
+        {
+            // Controls the memory usage and building behavior of the shader table.
+            //
+            // - When a shader table is cached, it creates an additional buffer that holds the built shader table.
+            //   This buffer is updated in CommandList::setRayTracingState after the shader table is modified.
+            // - When a shader table is uncached, this buffer is suballocated from the upload manager when the shader
+            //   table is first used in CommandList::setRayTracingState after opening a command list, and reallocated
+            //   and rebuilt on subsequent calls to setRayTracingState if the shader table is modified.
+            //
+            // The legacy and default behavior is uncached.
+            // It is recommended to enable caching for large and infrequently updated shader tables.
+            bool isCached = false;
+
+            // Maximum number of entries in a cached shader table.
+            // Must be nonzero when isCached == true.
+            // Ignored when isCached == false.
+            uint32_t maxEntries = 0;
+
+            std::string debugName;
+
+            ShaderTableDesc& setIsCached(bool value) { isCached = value; return *this; }
+            ShaderTableDesc& setMaxEntries(uint32_t value) { maxEntries = value; return *this; }
+            ShaderTableDesc& setDebugName(const std::string& value) { debugName = value; return *this; }
+            ShaderTableDesc& enableCaching(uint32_t _maxEntries) { isCached = true; maxEntries = _maxEntries; return *this; }
+        };
+
         class IShaderTable : public IResource
         {
         public:
+            virtual ShaderTableDesc const& getDesc() const = 0;
+            virtual uint32_t getNumEntries() const = 0;
+            virtual IPipeline* getPipeline() const = 0;
             virtual void setRayGenerationShader(const char* exportName, IBindingSet* bindings = nullptr) = 0;
             virtual int addMissShader(const char* exportName, IBindingSet* bindings = nullptr) = 0;
             virtual int addHitGroup(const char* exportName, IBindingSet* bindings = nullptr) = 0;
@@ -2852,7 +3083,6 @@ namespace nvrhi
             virtual void clearMissShaders() = 0;
             virtual void clearHitShaders() = 0;
             virtual void clearCallableShaders() = 0;
-            virtual IPipeline* getPipeline() = 0;
         };
 
         typedef RefCountPtr<IShaderTable> ShaderTableHandle;
@@ -2861,7 +3091,7 @@ namespace nvrhi
         {
         public:
             [[nodiscard]] virtual const rt::PipelineDesc& getDesc() const = 0;
-            virtual ShaderTableHandle createShaderTable() = 0;
+            virtual ShaderTableHandle createShaderTable(ShaderTableDesc const& desc = ShaderTableDesc()) = 0;
         };
 
         typedef RefCountPtr<IPipeline> PipelineHandle;
@@ -2890,6 +3120,128 @@ namespace nvrhi
     }
 
     //////////////////////////////////////////////////////////////////////////
+    // Linear Algebra / Cooperative Vectors
+    //////////////////////////////////////////////////////////////////////////
+
+    namespace coopvec
+    {
+        enum class DataType
+        {
+            UInt8,
+            SInt8,
+            UInt8Packed,
+            SInt8Packed,
+            UInt16,
+            SInt16,
+            UInt32,
+            SInt32,
+            UInt64,
+            SInt64,
+            FloatE4M3,
+            FloatE5M2,
+            Float16,
+            BFloat16,
+            Float32,
+            Float64
+        };
+
+        enum class MatrixLayout
+        {
+            RowMajor,
+            ColumnMajor,
+            InferencingOptimal,
+            TrainingOptimal
+        };
+
+        // Describes a combination of input and output data types for CoopVec matrix multiplication.
+        struct MatMulFormatCombo
+        {
+            // Raw storage element type. May differ from inputInterpretation for packed or interpreted formats.
+            DataType inputType;
+            DataType inputInterpretation;
+            DataType matrixInterpretation;
+            DataType biasInterpretation;
+            DataType outputType;
+            bool transposeSupported;
+        };
+
+        // Result of queryCoopVecMatMulFormatSupport.
+        struct MatMulFormatSupport
+        {
+            bool supported = false;
+            bool transposeSupported = false;
+            bool emulatedInputs = false;
+        };
+
+        // Result of queryCoopVecTrainingFormatSupport.
+        struct TrainingFormatSupport
+        {
+            // True if the backend supports a complete buffer training path for the queried accumulation type.
+            bool bufferTrainingSupported = false;
+
+            bool threadOuterProductSupported = false;
+            bool bufferAccumulateStoreSupported = false;
+            bool groupSharedAccumulateStoreSupported = false;
+        };
+
+        // Deprecated aggregate CoopVec support information.
+        // New code should use queryCoopVecMatMulFormatSupport(...) and
+        // queryCoopVecTrainingFormatSupport(...) instead.
+        struct DeviceFeatures
+        {
+            // Format combinations supported by the device for CoopVec matrix multiplication.
+            std::vector<MatMulFormatCombo> matMulFormats;
+
+            // True if the backend supports a complete buffer training path for Float16 accumulation.
+            bool trainingFloat16 = false;
+
+            // True if the backend supports a complete buffer training path for Float32 accumulation.
+            bool trainingFloat32 = false;
+        };
+
+        struct MatrixLayoutDesc
+        {
+            // Buffer where the matrix is stored.
+            nvrhi::IBuffer* buffer = nullptr;
+
+            // Offset in bytes from the start of the buffer where the matrix starts.
+            uint64_t offset = 0;
+
+            // Data type of the matrix elements.
+            DataType type = DataType::UInt8;
+
+            // Layout of the matrix in memory.
+            MatrixLayout layout = MatrixLayout::RowMajor;
+
+            // Size in bytes of the matrix.
+            size_t size = 0;
+
+            // Stride in bytes between rows or columns, depending on the layout.
+            // For RowMajor and ColumnMajor layouts, stride may be zero, in which case it is computed automatically.
+            // For InferencingOptimal and TrainingOptimal layouts, stride does not matter and should be zero.
+            size_t stride = 0;
+        };
+
+        // Describes a single matrix layout conversion operation.
+        // Used by ICommandList::convertCoopVecMatrices(...)
+        struct ConvertMatrixLayoutDesc
+        {
+            MatrixLayoutDesc src;
+            MatrixLayoutDesc dst;
+
+            uint32_t numRows = 0;
+            uint32_t numColumns = 0;
+        };
+
+        // Returns the size in bytes of a given data type.
+        NVRHI_API size_t getDataTypeSize(DataType type);
+
+        // Returns the stride for a given matrix if it's stored in a RowMajor or ColumnMajor layout.
+        // For other layouts, returns 0.
+        NVRHI_API size_t getOptimalMatrixStride(DataType type, MatrixLayout layout, uint32_t rows, uint32_t columns);
+    }
+
+    //////////////////////////////////////////////////////////////////////////
     // Misc
     //////////////////////////////////////////////////////////////////////////
 
@@ -2910,6 +3262,7 @@ namespace nvrhi
         RayTracingClusters,
         RayTracingOpacityMicromap,
         RayTracingPipeline,
+        RayTracingPositionFetch,
         SamplerFeedback,
         ShaderExecutionReordering,
         ShaderSpecializations,
@@ -2918,6 +3271,9 @@ namespace nvrhi
         VariableRateShading,
         VirtualResources,
         WaveLaneCountMinMax,
+        CooperativeVectorInferencing,
+        CooperativeVectorTraining,
+        EnhancedBarriers, // DX12 only feature
     };
 
     enum class MessageSeverity : uint8_t
@@ -2967,6 +3323,7 @@ namespace nvrhi
     };
     
     class IDevice;
+    class ICommandListLifetimeTracker;
 
     struct CommandListParameters
     {
@@ -2987,13 +3344,40 @@ namespace nvrhi
         // COPY and COMPUTE queues have limited subsets of methods available.
         CommandQueue queueType = CommandQueue::Graphics;
 
+        // Optional external lifetime tracker to use for this command list.
+        // If left nullptr, lifetime will be tracked by the device.
+        ICommandListLifetimeTracker* lifetimeTracker = nullptr;
+
         CommandListParameters& setEnableImmediateExecution(bool value) { enableImmediateExecution = value; return *this; }
         CommandListParameters& setUploadChunkSize(size_t value) { uploadChunkSize = value; return *this; }
         CommandListParameters& setScratchChunkSize(size_t value) { scratchChunkSize = value; return *this; }
         CommandListParameters& setScratchMaxMemory(size_t value) { scratchMaxMemory = value; return *this; }
         CommandListParameters& setQueueType(CommandQueue value) { queueType = value; return *this; }
+        CommandListParameters& setLifetimeTracker(ICommandListLifetimeTracker* value) { lifetimeTracker = value; return *this; }
     };
-    
+
+    //////////////////////////////////////////////////////////////////////////
+    // ICommandListLifetimeTracker
+    //////////////////////////////////////////////////////////////////////////
+
+    // Manages the lifetime of command list objects in a way that is scalable for multithreading.
+    // Each thread that submits work to the GPU (calls IDevice::executeCommandList[s]) should own its own command list tracker
+    // for each queue it submits work to.
+    // - DX11: Multithreaded work submission is not supported.
+    // - DX12, Vulkan: A lifetime tracker can be optionally specified when creating a command list. After submitting a command list,
+    //   internal command lists and their referenced resources will be held by the lifetime tracker until work has finished
+    //   execution on the GPU. Execute runGarbageCollection frequently to poll the GPU and release resources when possible.
+    //   If no lifetime tracker is specified, the Device will add the command list to its own internal lifetime trackers.
+    class ICommandListLifetimeTracker : public IResource
+    {
+    public:
+        // Releases any command lists that have finished executing on the GPU.
+        // This should be called frequently, e.g. once per frame, once per simulation step, etc.
+        virtual void runGarbageCollection() = 0;
+    };
+
+    typedef RefCountPtr<ICommandListLifetimeTracker> CommandListLifetimeTrackerHandle;
+
     //////////////////////////////////////////////////////////////////////////
     // ICommandList
     //////////////////////////////////////////////////////////////////////////
@@ -3160,7 +3544,7 @@ namespace nvrhi
         // state. To avoid these issues, call clearState() when switching from direct command list access to NVRHI.
         virtual void setGraphicsState(const GraphicsState& state) = 0;
 
-        // Draws non-indexed primitivies using the current graphics state.
+        // Draws non-indexed primitives using the current graphics state.
         // setGraphicsState(...) must be called between opening the command list or using other types of pipelines
         // and calling draw(...) or any of its siblings. If the pipeline uses push constants, those must be set
         // using setPushConstants(...) between setGraphicsState(...) and draw(...). If the pipeline uses volatile
@@ -3170,7 +3554,7 @@ namespace nvrhi
         // - Vulkan: Maps to vkCmdDraw.
         virtual void draw(const DrawArguments& args) = 0;
 
-        // Draws indexed primitivies using the current graphics state.
+        // Draws indexed primitives using the current graphics state.
         // See the comment to draw(...) for state information.
         // - DX11/12: Maps to DrawIndexedInstanced.
         // - Vulkan: Maps to vkCmdDrawIndexed.
@@ -3197,7 +3581,16 @@ namespace nvrhi
         // - DX12: Maps to ExecuteIndirect with a predefined signature.
         // - Vulkan: Maps to vkCmdDrawIndexedIndirect.
         virtual void drawIndexedIndirect(uint32_t offsetBytes, uint32_t drawCount = 1) = 0;
-        
+
+		// Draws primitives with indexed vertices using the parameters provided in the indirect arguments buffer
+        //   at offset 'paramOffsetBytes'.
+		// The draw count is read from the indirectCountBuffer specified in setGraphicsState(...)
+        //   at offset 'countOffsetBytes'.
+		// - DX11: Falls back to drawIndexedIndirect(paramOffsetBytes, maxDrawCount)
+		// - DX12: Maps to ExecuteIndirect with pCountBuffer parameter.
+		// - Vulkan: Maps to vkCmdDrawIndexedIndirectCount.
+		virtual void drawIndexedIndirectCount(uint32_t paramOffsetBytes, uint32_t countOffsetBytes, uint32_t maxDrawCount) = 0;
+
         // Sets the specified compute state on the command list.
         // The state includes the pipeline (or individual shaders on DX11) and all resources bound to it.
         // See the members of ComputeState for more information.
@@ -3235,6 +3628,24 @@ namespace nvrhi
         // - DX12: Maps to DispatchMesh.
         // - Vulkan: Maps to vkCmdDispatchMesh.
         virtual void dispatchMesh(uint32_t groupsX, uint32_t groupsY = 1, uint32_t groupsZ = 1) = 0;
+
+        // Draws meshlet primitives using the parameters provided in the indirect buffer specified in the prior
+        // call to setMeshletState(...). The memory layout in the buffer is the same for all graphics APIs and is
+        // described by the DispatchIndirectArguments structure.
+        // See the comment to dispatchMesh(...) for state information.
+        // - DX11: Not supported.
+        // - DX12: Maps to ExecuteIndirect with a predefined signature.
+        // - Vulkan: Maps to vkCmdDrawMeshTasksIndirectEXT.
+        virtual void dispatchMeshIndirect(uint32_t offsetBytes, uint32_t maxDrawCount) = 0;
+
+        // Draws meshlet primitives using the parameters provided in the indirect buffer specified in the prior
+        // call to setMeshletState(...).
+        // The draw count is read from the indirectCountBuffer specified in setMeshletState(...)
+        //   at offset 'countOffsetBytes'.
+        // - DX11: Not supported.
+        // - DX12: Not supported.
+        // - Vulkan: Maps to vkCmdDrawMeshTasksIndirectCountEXT.
+        virtual void dispatchMeshIndirectCount(uint32_t paramOffsetBytes, uint32_t countOffsetBytes, uint32_t maxDrawCount) = 0;
 
         // Sets the specified ray tracing state on the command list.
         // The state includes the shader table, which references the pipeline, and all bound resources.
@@ -3286,6 +3697,14 @@ namespace nvrhi
         // this function has no effect.
         virtual void compactBottomLevelAccelStructs() = 0;
 
+        // Copies a ray tracing acceleration structure to another memory location.
+        // This function clones the acceleration structure, creating a copy that can be used independently.
+        // - DX11: Not supported.
+        // - DX12: Maps to ID3D12GraphicsCommandList4::CopyRaytracingAccelerationStructure with 
+        //   D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE.
+        // - Vulkan: Maps to vkCmdCopyAccelerationStructureKHR or vkCmdCopyAccelerationStructureToMemoryKHR.
+        virtual void copyRaytracingAccelerationStructure(rt::IAccelStruct* destination, rt::IAccelStruct* source) = 0;
+
         // Builds or updates a top-level ray tracing acceleration structure (TLAS).
         // A temporary memory region for the build is suballocated using the scratch buffer manager attached to the
         // command list. The size of this memory region is determined automatically inside this function.
@@ -3320,8 +3739,15 @@ namespace nvrhi
             uint64_t instanceBufferOffset, size_t numInstances,
             rt::AccelStructBuildFlags buildFlags = rt::AccelStructBuildFlags::None) = 0;
 
+        // Converts one or several CoopVec compatible matrices between layouts in GPU memory.
+        // Source and destination buffers must be different.
+        // - DX11: Not supported.
+        // - DX12: Maps to ConvertLinearAlgebraMatrix.
+        // - Vulkan: Maps to vkCmdConvertCooperativeVectorMatrixNV.
+        virtual void convertCoopVecMatrices(coopvec::ConvertMatrixLayoutDesc const* convertDescs, size_t numDescs) = 0;
+
         // Starts measuring GPU execution time using the provided timer query at this point in the command list.
-        // Use endTimerQuery(...) to stop measusing time, and IDevice::getTimerQueryTime(...) to get the results later.
+        // Use endTimerQuery(...) to stop measuring time, and IDevice::getTimerQueryTime(...) to get the results later.
         // The same timer query cannot be used multiple times within the same command list, or in different
         // command lists until it is resolved.
         // - DX11: Maps to Begin and End calls on two ID3D11Query objects.
@@ -3342,7 +3768,7 @@ namespace nvrhi
         // - DX11: Maps to ID3DUserDefinedAnnotation::BeginEvent.
         // - DX12: Maps to PIXBeginEvent.
         // - Vulkan: Maps to cmdBeginDebugUtilsLabelEXT or cmdDebugMarkerBeginEXT.
-        // If Nsight Aftermath integration is enabled, also calls GFSDK_Aftermath_SetEventMarker on DX11 and DX12.
+        // If NSight Aftermath integration is enabled, also calls GFSDK_Aftermath_SetEventMarker on DX11 and DX12.
         virtual void beginMarker(const char* name) = 0;
 
         // Places a debug marker denoting the end of a range of commands in the command list.
@@ -3362,6 +3788,34 @@ namespace nvrhi
         
         // Sets the necessary resource states for all targets of the framebuffer.
         NVRHI_API void setResourceStatesForFramebuffer(IFramebuffer* framebuffer);
+
+        // (Draxor fork) An explicit render pass: the framebuffer's attachments load and store as `desc` says, for
+        // tile-based GPUs, where loading and storing an attachment moves it between memory and the tile.
+        // Between beginExplicitRenderPass and endExplicitRenderPass, setGraphicsState must name this framebuffer and
+        // only draws are recorded: anything that ends a render pass implicitly (copies, clears, dispatches, queries, a
+        // binding that needs a barrier, another framebuffer, a setMeshletState after setGraphicsState) ends it there.
+        // A pass that stores every attachment then goes on as an ordinary one (correct, only slower); one that stores
+        // with DontCare loses those attachments, which is reported as an error. The attachments are transitioned here;
+        // transition what the draws read before beginning the pass (setResourceStatesForBindingSet).
+        // - Vulkan: vkCmdBeginRendering with these load / store ops and clear values.
+        // - DX11 / DX12 (this default): Clear attachments are cleared at the start; DontCare is ignored.
+        virtual void beginExplicitRenderPass(IFramebuffer* framebuffer, const RenderPassDesc& desc)
+        {
+            const FramebufferDesc& fb = framebuffer->getDesc();
+            for (size_t i = 0; i < fb.colorAttachments.size() && i < desc.colorAttachments.size(); i++)
+            {
+                if (fb.colorAttachments[i].valid() && desc.colorAttachments[i].loadOp == LoadOp::Clear)
+                    clearTextureFloat(fb.colorAttachments[i].texture, fb.colorAttachments[i].subresources, desc.colorAttachments[i].clearColor);
+            }
+            const bool clearDepth = desc.depthAttachment.loadOp == LoadOp::Clear;
+            const bool clearStencil = desc.stencilLoadOp == LoadOp::Clear;
+            if (fb.depthAttachment.valid() && (clearDepth || clearStencil))
+                clearDepthStencilTexture(fb.depthAttachment.texture, fb.depthAttachment.subresources, clearDepth, desc.depthAttachment.clearDepth,
+                    clearStencil, desc.depthAttachment.clearStencil);
+        }
+
+        // (Draxor fork) Ends the pass beginExplicitRenderPass began (nothing when something ended it already).
+        virtual void endExplicitRenderPass() { }
 
         // Enables or disables the placement of UAV barriers for the given texture (DX12/VK) or all resources (DX11)
         // between draw or dispatch calls. Disabling UAV barriers may improve performance in cases when the same
@@ -3388,33 +3842,33 @@ namespace nvrhi
         // See the comment to beginTrackingTextureState(...) for more information.
         virtual void beginTrackingBufferState(IBuffer* buffer, ResourceStates stateBits) = 0;
 
-        // Places the neccessary barriers to make sure that the texture or some of its subresources are in the given
+        // Places the necessary barriers to make sure that the texture or some of its subresources are in the given
         // state. If the texture or subresources are already in that state, no action is performed.
         // If the texture was previously transitioned to a permanent state, the new state must be compatible
         // with that permanent state, and no action is performed.
         // The barriers are not immediately submitted to the underlying graphics API, but are placed to the pending
-        // list instead. Call commitBarriers() to submit them to the grahics API explicitly or set graphics
+        // list instead. Call commitBarriers() to submit them to the graphics API explicitly or set graphics
         // or other type of state.
         // Has no effect on DX11.
         virtual void setTextureState(ITexture* texture, TextureSubresourceSet subresources,
             ResourceStates stateBits) = 0;
 
-        // Places the neccessary barriers to make sure that the buffer is in the given state.
+        // Places the necessary barriers to make sure that the buffer is in the given state.
         // See the comment to setTextureState(...) for more information.
         // Has no effect on DX11.
         virtual void setBufferState(IBuffer* buffer, ResourceStates stateBits) = 0;
 
-        // Places the neccessary barriers to make sure that the underlying buffer for the acceleration structure is
+        // Places the necessary barriers to make sure that the underlying buffer for the acceleration structure is
         // in the given state. See the comment to setTextureState(...) for more information.
         // Has no effect on DX11.
         virtual void setAccelStructState(rt::IAccelStruct* as, ResourceStates stateBits) = 0;
 
-        // Places the neccessary barriers to make sure that the entire texture is in the given state, and marks that
+        // Places the necessary barriers to make sure that the entire texture is in the given state, and marks that
         // state as the texture's permanent state. Once a texture is transitioned into a permanent state, its state
         // can not be modified. This can improve performance by excluding the texture from automatic state tracking
         // in the future.
         // The barriers are not immediately submitted to the underlying graphics API, but are placed to the pending
-        // list instead. Call commitBarriers() to submit them to the grahics API explicitly or set graphics
+        // list instead. Call commitBarriers() to submit them to the graphics API explicitly or set graphics
         // or other type of state.
         // Note that the permanent state transitions affect all command lists, and are only applied when the command
         // list that sets them is executed. If the command list is closed but not executed, the permanent states
@@ -3422,7 +3876,7 @@ namespace nvrhi
         // Has no effect on DX11.
         virtual void setPermanentTextureState(ITexture* texture, ResourceStates stateBits) = 0;
 
-        // Places the neccessary barriers to make sure that the buffer is in the given state, and marks that state
+        // Places the necessary barriers to make sure that the buffer is in the given state, and marks that state
         // as the buffer's permanent state. See the comment to setPermanentTextureState(...) for more information.
         // Has no effect on DX11.
         virtual void setPermanentBufferState(IBuffer* buffer, ResourceStates stateBits) = 0;
@@ -3430,31 +3884,6 @@ namespace nvrhi
         // Flushes the barriers from the pending list into the graphics API command list.
         // Has no effect on DX11.
         virtual void commitBarriers() = 0;
-
-        // (Draxor fork) An explicit render pass: the framebuffer's attachments load and store as `desc` says. Between
-        // beginRenderPass and endRenderPass, setGraphicsState / setMeshletState must name this framebuffer and only
-        // draws are recorded: anything that ends a render pass implicitly (copies, clears, dispatches, queries, a
-        // binding that needs a barrier) ends it there. A pass that stores every attachment then goes on as an implicit
-        // one (correct, only slower); one that stores with DontCare loses those attachments, which is reported as an error.
-        // Transition what the draws read before beginRenderPass (setTextureState + commitBarriers).
-        // - Vulkan: the framebuffer's render pass with these load / store ops (one per op set, made once; pipelines are
-        //   compatible with all of them), the clear values in vkCmdBeginRenderPass.
-        // - DX11/12 (this default): Clear attachments are cleared at the start; DontCare is ignored.
-        virtual void beginRenderPass(IFramebuffer* framebuffer, const RenderPassDesc& desc)
-        {
-            const FramebufferDesc& fb = framebuffer->getDesc();
-            for (size_t i = 0; i < fb.colorAttachments.size() && i < desc.colorAttachments.size(); i++)
-            {
-                if (fb.colorAttachments[i].valid() && desc.colorAttachments[i].loadOp == LoadOp::Clear)
-                    clearTextureFloat(fb.colorAttachments[i].texture, fb.colorAttachments[i].subresources, desc.colorAttachments[i].clearColor);
-            }
-            const bool clearDepth = desc.depthAttachment.loadOp == LoadOp::Clear;
-            const bool clearStencil = desc.stencilLoadOp == LoadOp::Clear;
-            if (fb.depthAttachment.valid() && (clearDepth || clearStencil))
-                clearDepthStencilTexture(fb.depthAttachment.texture, fb.depthAttachment.subresources, clearDepth, desc.depthAttachment.clearDepth,
-                    clearStencil, desc.depthAttachment.clearStencil);
-        }
-        virtual void endRenderPass() { }
 
         // Returns the current tracked state of a texture subresource.
         // If the state is not known to the command list, returns ResourceStates::Unknown. Using the texture in this
@@ -3486,6 +3915,11 @@ namespace nvrhi
     {
     public:
         virtual HeapHandle createHeap(const HeapDesc& d) = 0;
+
+        // Optional TLAS prebuild query. See doc/memory-queries.md for the contract
+        // and backend limitations.
+        virtual bool queryTopLevelAccelStructPrebuildInfo(const rt::AccelStructDesc& desc,
+            uint32_t instanceCount, rt::AccelStructPrebuildInfo& outInfo) = 0;
 
         virtual TextureHandle createTexture(const TextureDesc& d) = 0;
         virtual MemoryRequirements getTextureMemoryRequirements(ITexture* texture) = 0;
@@ -3539,10 +3973,16 @@ namespace nvrhi
         
         virtual FramebufferHandle createFramebuffer(const FramebufferDesc& desc) = 0;
         
+        virtual GraphicsPipelineHandle createGraphicsPipeline(const GraphicsPipelineDesc& desc, FramebufferInfo const& fbinfo) = 0;
+
+        [[deprecated("Use createGraphicsPipeline with FramebufferInfo instead")]]
         virtual GraphicsPipelineHandle createGraphicsPipeline(const GraphicsPipelineDesc& desc, IFramebuffer* fb) = 0;
         
         virtual ComputePipelineHandle createComputePipeline(const ComputePipelineDesc& desc) = 0;
 
+        virtual MeshletPipelineHandle createMeshletPipeline(const MeshletPipelineDesc& desc, FramebufferInfo const& fbinfo) = 0;
+
+        [[deprecated("Use createMeshletPipeline with FramebufferInfo instead")]]
         virtual MeshletPipelineHandle createMeshletPipeline(const MeshletPipelineDesc& desc, IFramebuffer* fb) = 0;
 
         virtual rt::PipelineHandle createRayTracingPipeline(const rt::PipelineDesc& desc) = 0;
@@ -3568,6 +4008,8 @@ namespace nvrhi
         // returns true if the wait completes successfully, false if detecting a problem (e.g. device removal)
         virtual bool waitForIdle() = 0;
 
+        virtual CommandListLifetimeTrackerHandle createCommandListLifetimeTracker(CommandQueue executionQueue) = 0;
+
         // Releases the resources that were referenced in the command lists that have finished executing.
         // IMPORTANT: Call this method at least once per frame.
         virtual void runGarbageCollection() = 0;
@@ -3575,6 +4017,24 @@ namespace nvrhi
         virtual bool queryFeatureSupport(Feature feature, void* pInfo = nullptr, size_t infoSize = 0) = 0;
 
         virtual FormatSupport queryFormatSupport(Format format) = 0;
+
+        // Returns aggregate CoopVec support information.
+        // Deprecated for new code: use queryCoopVecMatMulFormatSupport(...) and
+        // queryCoopVecTrainingFormatSupport(...) instead.
+        // Some backends may not populate matMulFormats; use queryCoopVecMatMulFormatSupport(...)
+        // to query specific matrix multiplication combinations.
+        virtual coopvec::DeviceFeatures queryCoopVecFeatures() = 0;
+
+        // Queries support for CoopVec matrix multiplication with the given type combination.
+        // combination.transposeSupported is ignored; transpose capability is reported in MatMulFormatSupport.
+        virtual coopvec::MatMulFormatSupport queryCoopVecMatMulFormatSupport(const coopvec::MatMulFormatCombo& combination) = 0;
+
+        // Queries training support for the given accumulation component type (typically Float16 or Float32).
+        // See TrainingFormatSupport for details on what each flag means.
+        virtual coopvec::TrainingFormatSupport queryCoopVecTrainingFormatSupport(coopvec::DataType componentType) = 0;
+
+        // Calculates and returns the on-device size for a CoopVec matrix of the given dimensions, type and layout.
+        virtual size_t getCoopVecMatrixSize(coopvec::DataType type, coopvec::MatrixLayout layout, int rows, int columns) = 0;
 
         virtual Object getNativeQueue(ObjectType objectType, CommandQueue queue) = 0;
 
@@ -3647,6 +4107,7 @@ namespace std
             nvrhi::hash_combine(value, s.type);
             nvrhi::hash_combine(value, s.dimension);
             nvrhi::hash_combine(value, s.format);
+            nvrhi::hash_combine(value, s.overrideComponentMapping);
             nvrhi::hash_combine(value, s.rawData[0]);
             nvrhi::hash_combine(value, s.rawData[1]);
             return value;
@@ -3703,6 +4164,19 @@ namespace std
             nvrhi::hash_combine(hash, s.alphaToCoverageEnable);
             for (const auto& target : s.targets)
                 nvrhi::hash_combine(hash, target);
+            return hash;
+        }
+    };
+    
+    template<> struct hash<nvrhi::VariableRateShadingState>
+    {
+        std::size_t operator()(nvrhi::VariableRateShadingState const& s) const noexcept
+        {
+            size_t hash = 0;
+            nvrhi::hash_combine(hash, s.enabled);
+            nvrhi::hash_combine(hash, s.shadingRate);
+            nvrhi::hash_combine(hash, s.pipelinePrimitiveCombiner);
+            nvrhi::hash_combine(hash, s.imageCombiner);
             return hash;
         }
     };

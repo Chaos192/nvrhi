@@ -67,7 +67,7 @@ namespace nvrhi::d3d12
             desc.byteSize = align(d.byteSize, 256ull);
         }
 
-        Buffer* buffer = new Buffer(m_Context, m_Resources, desc);
+        Buffer* buffer = new Buffer(m_Context, m_Resources, desc, m_EnhancedBarriersSupported);
         
         if (d.isVolatile)
         {
@@ -75,7 +75,7 @@ namespace nvrhi::d3d12
             return BufferHandle::Create(buffer);
         }
 
-        D3D12_RESOURCE_DESC& resourceDesc = buffer->resourceDesc;
+        D3D12_RESOURCE_DESC1& resourceDesc = buffer->resourceDesc;
         resourceDesc.Width = buffer->desc.byteSize;
         resourceDesc.Height = 1;
         resourceDesc.DepthOrArraySize = 1;
@@ -129,6 +129,11 @@ namespace nvrhi::d3d12
                 break;
         }
 
+        if (d.isAccelStructStorage)
+        {
+            resourceDesc.Flags |= D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE;
+        }
+
         // Allow readback buffers to be used as resolve destination targets
         if ((buffer->desc.cpuAccess == CpuAccessMode::Read) && (d.initialState == ResourceStates::ResolveDest))
         {
@@ -138,13 +143,29 @@ namespace nvrhi::d3d12
             initialState = D3D12_RESOURCE_STATE_COMMON;
         }
 
-        HRESULT res = m_Context.device->CreateCommittedResource(
-            &heapProps,
-            heapFlags,
-            &resourceDesc,
-            initialState,
-            nullptr,
-            IID_PPV_ARGS(&buffer->resource));
+        HRESULT res;
+        if (m_EnhancedBarriersSupported)
+        {
+            res = m_Context.device10->CreateCommittedResource3(
+                &heapProps,
+                heapFlags,
+                &resourceDesc,
+                D3D12_BARRIER_LAYOUT_UNDEFINED,
+                nullptr,
+                nullptr,
+                0, nullptr,
+                IID_PPV_ARGS(&buffer->resource));
+        }
+        else
+        {
+            res = m_Context.device->CreateCommittedResource(
+                &heapProps,
+                heapFlags,
+                reinterpret_cast<D3D12_RESOURCE_DESC*>(&resourceDesc), // layout of DESC matches the beginning of DESC1
+                initialState,
+                nullptr,
+                IID_PPV_ARGS(&buffer->resource));
+        }
 
         if (FAILED(res))
         {
@@ -193,9 +214,7 @@ namespace nvrhi::d3d12
             std::wstring wname(desc.debugName.begin(), desc.debugName.end());
             resource->SetName(wname.c_str());
 #if NVRHI_WITH_AFTERMATH
-            // the driver will track the resource internally so don't need to keep the handle around
-            GFSDK_Aftermath_ResourceHandle resourceHandle = {};
-            GFSDK_Aftermath_DX12_RegisterResource(resource, &resourceHandle);
+            GFSDK_Aftermath_DX12_UpdateResourceInfo(resource);
 #endif
         }
 
@@ -293,13 +312,43 @@ namespace nvrhi::d3d12
 
     MemoryRequirements Device::getBufferMemoryRequirements(IBuffer* _buffer)
     {
-        Buffer* buffer = checked_cast<Buffer*>(_buffer);
+        return checked_cast<Buffer*>(_buffer)->getMemoryRequirements();
+    }
 
-        D3D12_RESOURCE_ALLOCATION_INFO allocInfo = m_Context.device->GetResourceAllocationInfo(1, 1, &buffer->resourceDesc);
+    bool Buffer::queryMemoryRequirements(MemoryRequirements& outRequirements)
+    {
+        if (desc.isVolatile)
+            return false;
 
-        MemoryRequirements memReq;
-        memReq.alignment = allocInfo.Alignment;
-        memReq.size = allocInfo.SizeInBytes;
+        const MemoryRequirements requirements = getMemoryRequirements();
+        if (requirements.size == 0 || requirements.size == UINT64_MAX)
+            return false;
+
+        outRequirements = requirements;
+        return true;
+    }
+
+    MemoryRequirements Buffer::getMemoryRequirements() const
+    {
+        MemoryRequirements memReq{};
+
+        if (m_EnhancedBarriersSupported)
+        {
+            D3D12_RESOURCE_ALLOCATION_INFO1 allocInfo{};
+            m_Context.device8->GetResourceAllocationInfo2(1, 1, &resourceDesc, &allocInfo);
+
+            memReq.alignment = allocInfo.Alignment;
+            memReq.size = allocInfo.SizeInBytes;
+        }
+        else
+        {
+            D3D12_RESOURCE_ALLOCATION_INFO allocInfo = m_Context.device->GetResourceAllocationInfo(
+                1, 1, reinterpret_cast<const D3D12_RESOURCE_DESC*>(&resourceDesc));
+            
+            memReq.alignment = allocInfo.Alignment;
+            memReq.size = allocInfo.SizeInBytes;
+        }
+
         return memReq;
     }
 
@@ -314,16 +363,30 @@ namespace nvrhi::d3d12
         if (!buffer->desc.isVirtual)
             return false; // not supported
 
-        D3D12_RESOURCE_STATES initialState = convertResourceStates(buffer->desc.initialState);
-        if (initialState != D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE)
-            initialState = D3D12_RESOURCE_STATE_COMMON;
+        HRESULT hr;
+        if (m_EnhancedBarriersSupported)
+        {
+            hr = m_Context.device10->CreatePlacedResource2(
+                heap->heap, offset,
+                &buffer->resourceDesc,
+                D3D12_BARRIER_LAYOUT_UNDEFINED,
+                nullptr,
+                0, nullptr,
+                IID_PPV_ARGS(&buffer->resource));
+        }
+        else
+        {
+            D3D12_RESOURCE_STATES initialState = convertResourceStates(buffer->desc.initialState);
+            if (initialState != D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE)
+                initialState = D3D12_RESOURCE_STATE_COMMON;
 
-        HRESULT hr = m_Context.device->CreatePlacedResource(
-            heap->heap, offset,
-            &buffer->resourceDesc,
-            initialState,
-            nullptr,
-            IID_PPV_ARGS(&buffer->resource));
+            hr = m_Context.device->CreatePlacedResource(
+                heap->heap, offset,
+                reinterpret_cast<D3D12_RESOURCE_DESC*>(&buffer->resourceDesc),
+                initialState,
+                nullptr,
+                IID_PPV_ARGS(&buffer->resource));
+        }
 
         if (FAILED(hr))
         {
@@ -352,8 +415,9 @@ namespace nvrhi::d3d12
 
         ID3D12Resource* pResource = static_cast<ID3D12Resource*>(_buffer.pointer);
 
-        Buffer* buffer = new Buffer(m_Context, m_Resources, desc);
+        Buffer* buffer = new Buffer(m_Context, m_Resources, desc, m_EnhancedBarriersSupported);
         buffer->resource = pResource;
+        *reinterpret_cast<D3D12_RESOURCE_DESC*>(&buffer->resourceDesc) = pResource->GetDesc();
         
         buffer->postCreate();
 
@@ -528,6 +592,7 @@ namespace nvrhi::d3d12
             if (m_EnableAutomaticBarriers)
             {
                 requireBufferState(buffer, ResourceStates::CopyDest);
+                m_BindingStatesDirty = true;
             }
             commitBarriers();
 
@@ -553,6 +618,7 @@ namespace nvrhi::d3d12
         if (m_EnableAutomaticBarriers)
         {
             requireBufferState(b, ResourceStates::UnorderedAccess);
+            m_BindingStatesDirty = true;
         }
         commitBarriers();
 
@@ -579,6 +645,7 @@ namespace nvrhi::d3d12
         {
             requireBufferState(dest, ResourceStates::CopyDest);
             requireBufferState(src, ResourceStates::CopySource);
+            m_BindingStatesDirty = true;
         }
         commitBarriers();
 
