@@ -435,7 +435,12 @@ namespace nvrhi::vulkan
             .setPTessellationState(nullptr);
 
         if (pso->desc.shadingRateState.enabled)
+        {
             renderingInfo.setPNext(&shadingRateState);
+            // (Draxor fork) it draws where the framebuffer has a shading rate image: dynamic rendering wants that said
+            if (!m_Context.renderPassCache)
+                pipelineInfo.setFlags(pipelineInfo.flags | vk::PipelineCreateFlagBits::eRenderingFragmentShadingRateAttachmentKHR);
+        }
 
         if (m_Context.renderPassCache) // (Draxor fork) no dynamic rendering
         {
@@ -518,6 +523,8 @@ namespace nvrhi::vulkan
             .setPColorAttachments(framebuffer->colorAttachments.data())
             .setPDepthAttachment(framebuffer->depthAttachment.imageView ? &framebuffer->depthAttachment : nullptr)
             .setPStencilAttachment(framebuffer->stencilAttachment.imageView ? &framebuffer->stencilAttachment : nullptr);
+        if (framebuffer->shadingRateAttachment.imageView) // (Draxor fork)
+            renderingInfo.setPNext(&framebuffer->shadingRateAttachment);
         
         if (m_Context.renderPassCache) // (Draxor fork)
             m_Context.renderPassCache->begin(m_CurrentCmdBuf->cmdBuf, framebuffer, renderingInfo);
@@ -633,6 +640,8 @@ namespace nvrhi::vulkan
             .setPColorAttachments(colorAttachments.data())
             .setPDepthAttachment(depthAttachment.imageView ? &depthAttachment : nullptr)
             .setPStencilAttachment(stencilAttachment.imageView ? &stencilAttachment : nullptr);
+        if (framebuffer->shadingRateAttachment.imageView)
+            renderingInfo.setPNext(&framebuffer->shadingRateAttachment);
 
         if (m_Context.renderPassCache)
             m_Context.renderPassCache->begin(m_CurrentCmdBuf->cmdBuf, framebuffer, renderingInfo, &desc);
@@ -837,7 +846,8 @@ namespace nvrhi::vulkan
             m_CurrentCmdBuf->referencedResources.push_back(state.indirectCountBuffer);
         }
 
-        if (state.shadingRateState.enabled)
+        // (Draxor fork) only when it changes: a pipeline bound in between may have left the state undefined
+        if (state.shadingRateState.enabled && (updatePipeline || m_CurrentGraphicsState.shadingRateState != state.shadingRateState))
         {
             vk::FragmentShadingRateCombinerOpKHR combiners[2] = { convertShadingRateCombiner(state.shadingRateState.pipelinePrimitiveCombiner), convertShadingRateCombiner(state.shadingRateState.imageCombiner) };
             vk::Extent2D shadingRate = convertFragmentShadingRate(state.shadingRateState.shadingRate);

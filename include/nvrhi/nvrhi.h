@@ -171,6 +171,9 @@ namespace nvrhi
 // FramebufferAttachment::isTileRead, TextureDesc::isInputAttachment, ResourceType::InputAttachment,
 // ICommandList::tileReadBarrier, where Feature::TileReads is there
 #define NVRHI_HAS_TILE_READS 1
+// (Draxor fork) A framebuffer's shading rate image (FramebufferDesc::shadingRateAttachment) reaches Vulkan's dynamic
+// rendering, and the pipelines that draw with it say so
+#define NVRHI_HAS_SHADING_RATE_ATTACHMENTS 1
     enum class Format : uint8_t
     {
         UNKNOWN,
