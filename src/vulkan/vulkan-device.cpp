@@ -66,6 +66,7 @@ namespace nvrhi::vulkan
         {
             m_Queues[uint32_t(CommandQueue::Graphics)] = std::make_unique<Queue>(m_Context,
                 CommandQueue::Graphics, desc.graphicsQueue, desc.graphicsQueueIndex);
+            m_Context.lostDeviceProbe = m_Queues[uint32_t(CommandQueue::Graphics)]->trackingSemaphore; // (Draxor fork; none with fences)
         }
 
         if (desc.computeQueue)
@@ -922,5 +923,15 @@ namespace nvrhi::vulkan
     void VulkanContext::info(const std::string& message) const
     {
         messageCallback->message(MessageSeverity::Info, message.c_str());
+    }
+
+    void VulkanContext::failed(vk::Result res, const char* where) const
+    {
+        error(std::string("Vulkan call failed in ") + where + ", VkResult = " + resultToString(VkResult(res)));
+
+        uint64_t value = 0;
+        if (res == vk::Result::eErrorDeviceLost ||
+            (lostDeviceProbe && device.getSemaphoreCounterValue(lostDeviceProbe, &value) == vk::Result::eErrorDeviceLost))
+            error(std::string("Device Removed! ") + where);
     }
 } // namespace nvrhi::vulkan

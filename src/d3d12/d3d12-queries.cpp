@@ -101,14 +101,22 @@ namespace nvrhi::d3d12
                 D3D12_QUERY_HEAP_DESC queryHeapDesc = {};
                 queryHeapDesc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
                 queryHeapDesc.Count = uint32_t(m_Resources.timerQueries.getCapacity()) * 2; // Use 2 D3D12 queries per 1 TimerQuery
-                m_Context.device->CreateQueryHeap(&queryHeapDesc, IID_PPV_ARGS(&m_Context.timerQueryHeap));
+                RefCountPtr<ID3D12QueryHeap> timerQueryHeap;
+                if (FAILED(m_Context.device->CreateQueryHeap(&queryHeapDesc, IID_PPV_ARGS(&timerQueryHeap)))) // (Draxor fork)
+                {
+                    m_Context.error("Couldn't create the timer queries' heap");
+                    return nullptr;
+                }
 
                 BufferDesc qbDesc;
                 qbDesc.byteSize = queryHeapDesc.Count * 8;
                 qbDesc.cpuAccess = CpuAccessMode::Read;
 
                 BufferHandle timerQueryBuffer = createBuffer(qbDesc);
+                if (!timerQueryBuffer)
+                    return nullptr; // (createBuffer said why)
                 m_Context.timerQueryResolveBuffer = checked_cast<Buffer*>(timerQueryBuffer.Get());
+                m_Context.timerQueryHeap = timerQueryHeap; // (last: whoever sees it without the lock uses both)
             }
         }
 

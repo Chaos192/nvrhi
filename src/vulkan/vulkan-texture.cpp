@@ -531,12 +531,16 @@ namespace nvrhi::vulkan
         Buffer* uploadBuffer;
         uint64_t uploadOffset;
         void* uploadCpuVA;
-        m_UploadManager->suballocateBuffer(
+        if (!m_UploadManager->suballocateBuffer(
             deviceMemSize,
             &uploadBuffer,
             &uploadOffset,
             &uploadCpuVA,
-            MakeVersion(m_CurrentCmdBuf->recordingID, m_CommandListParameters.queueType, false));
+            MakeVersion(m_CurrentCmdBuf->recordingID, m_CommandListParameters.queueType, false)))
+        {
+            m_Context.error("Couldn't suballocate an upload buffer"); // (Draxor fork)
+            return;
+        }
 
         size_t minRowPitch = std::min(size_t(deviceRowPitch), rowPitch);
         uint8_t* mappedPtr = (uint8_t*)uploadCpuVA;

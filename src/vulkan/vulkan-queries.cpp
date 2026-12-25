@@ -168,9 +168,18 @@ namespace nvrhi::vulkan
                                                  sizeof(timestamps[0]), vk::QueryResultFlags());
         assert(res == vk::Result::eSuccess || res == vk::Result::eNotReady || res == vk::Result::eErrorDeviceLost);
 
-        if (res == vk::Result::eNotReady || res == vk::Result::eErrorDeviceLost)
+        if (res == vk::Result::eNotReady)
         {
             return false;
+        }
+
+        // (Draxor fork) A lost device never answers, and getTimerQueryTime would ask for ever
+        if (res != vk::Result::eSuccess)
+        {
+            m_Context.failed(res, __func__);
+            query->time = 0.f;
+            query->resolved = true;
+            return true;
         }
 
         const auto timestampPeriod = m_Context.physicalDeviceProperties.limits.timestampPeriod; // in nanoseconds

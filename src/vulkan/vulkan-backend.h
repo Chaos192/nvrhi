@@ -45,7 +45,8 @@
 #endif
 
 #define CHECK_VK_RETURN(res) if ((res) != vk::Result::eSuccess) { return res; }
-#define CHECK_VK_FAIL(res) if ((res) != vk::Result::eSuccess) { return nullptr; }
+// (Draxor fork) With the reason; in members of classes with an m_Context
+#define CHECK_VK_FAIL(res) if ((res) != vk::Result::eSuccess) { m_Context.failed((res), __func__); return nullptr; }
 #if _DEBUG
 #define ASSERT_VK_OK(res) assert((res) == vk::Result::eSuccess)
 #else // _DEBUG
@@ -262,6 +263,11 @@ namespace nvrhi::vulkan
         void error(const std::string& message) const;
         void warning(const std::string& message) const;
         void info(const std::string& message) const;
+
+        // (Draxor fork) A call on the device that failed: an error with its result, and "Device Removed! " with `where` behind it
+        // if the device is lost. Nothing can be made on it any more, so a callback that wants to end the program does it there
+        void failed(vk::Result res, const char* where) const;
+        vk::Semaphore lostDeviceProbe; // a timeline semaphore to ask about it: other results than ErrorDeviceLost can follow a loss
     };
 
     // command buffer with resource tracking

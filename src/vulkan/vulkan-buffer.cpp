@@ -492,7 +492,11 @@ namespace nvrhi::vulkan
                 Buffer* uploadBuffer;
                 uint64_t uploadOffset;
                 void* uploadCpuVA;
-                m_UploadManager->suballocateBuffer(dataSize, &uploadBuffer, &uploadOffset, &uploadCpuVA, MakeVersion(m_CurrentCmdBuf->recordingID, m_CommandListParameters.queueType, false));
+                if (!m_UploadManager->suballocateBuffer(dataSize, &uploadBuffer, &uploadOffset, &uploadCpuVA, MakeVersion(m_CurrentCmdBuf->recordingID, m_CommandListParameters.queueType, false)))
+                {
+                    m_Context.error("Couldn't suballocate an upload buffer"); // (Draxor fork)
+                    return;
+                }
 
                 memcpy(uploadCpuVA, data, dataSize);
 
@@ -611,8 +615,8 @@ namespace nvrhi::vulkan
         // buffer->barrier(cmd, vk::PipelineStageFlagBits::eHost, accessFlags);
 
         void* ptr = nullptr;
-        [[maybe_unused]] const vk::Result res = m_Context.device.mapMemory(buffer->memory, offset, size, vk::MemoryMapFlags(), &ptr);
-        assert(res == vk::Result::eSuccess);
+        const vk::Result res = m_Context.device.mapMemory(buffer->memory, offset, size, vk::MemoryMapFlags(), &ptr);
+        CHECK_VK_FAIL(res)
 
         return ptr;
     }

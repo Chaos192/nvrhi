@@ -54,9 +54,13 @@ namespace nvrhi::vulkan
             desc.isShaderBindingTable = m_Device->queryFeatureSupport(Feature::RayTracingAccelStruct);
 
             chunk->buffer = m_Device->createBuffer(desc);
-            chunk->mappedMemory = m_Device->mapBuffer(chunk->buffer, CpuAccessMode::Write);
+            chunk->mappedMemory = chunk->buffer ? m_Device->mapBuffer(chunk->buffer, CpuAccessMode::Write) : nullptr;
             chunk->bufferSize = size;
         }
+
+        // (Draxor fork) A lost device or no memory; createBuffer and mapBuffer said which
+        if (!chunk->buffer || (!m_IsScratchBuffer && !chunk->mappedMemory))
+            return nullptr;
 
         return chunk;
     }
@@ -121,6 +125,9 @@ namespace nvrhi::vulkan
                 return false;
 
             m_CurrentChunk = CreateChunk(sizeToAllocate);
+
+            if (!m_CurrentChunk)
+                return false; // (Draxor fork)
         }
 
         m_CurrentChunk->version = currentVersion;

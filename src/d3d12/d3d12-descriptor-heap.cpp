@@ -32,15 +32,16 @@ namespace nvrhi::d3d12
     
     HRESULT StaticDescriptorHeap::allocateResources(D3D12_DESCRIPTOR_HEAP_TYPE heapType, uint32_t numDescriptors, bool shaderVisible)
     {
-        m_Heap = nullptr;
-        m_ShaderVisibleHeap = nullptr;
+        // (Draxor fork) The heaps there are stay until both new ones are made: a removed device makes none
+        RefCountPtr<ID3D12DescriptorHeap> heap;
+        RefCountPtr<ID3D12DescriptorHeap> shaderVisibleHeap;
 
         D3D12_DESCRIPTOR_HEAP_DESC heapDesc = {};
         heapDesc.Type = heapType;
         heapDesc.NumDescriptors = numDescriptors;
         heapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
 
-        HRESULT hr = m_Context.device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&m_Heap));
+        HRESULT hr = m_Context.device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&heap));
 
         if (FAILED(hr))
             return hr;
@@ -49,15 +50,17 @@ namespace nvrhi::d3d12
         {
             heapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
 
-            hr = m_Context.device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&m_ShaderVisibleHeap));
+            hr = m_Context.device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&shaderVisibleHeap));
 
             if (FAILED(hr))
                 return hr;
 
-            m_StartCpuHandleShaderVisible = m_ShaderVisibleHeap->GetCPUDescriptorHandleForHeapStart();
-            m_StartGpuHandleShaderVisible = m_ShaderVisibleHeap->GetGPUDescriptorHandleForHeapStart();
+            m_StartCpuHandleShaderVisible = shaderVisibleHeap->GetCPUDescriptorHandleForHeapStart();
+            m_StartGpuHandleShaderVisible = shaderVisibleHeap->GetGPUDescriptorHandleForHeapStart();
         }
 
+        m_Heap = heap;
+        m_ShaderVisibleHeap = shaderVisibleHeap;
         m_NumDescriptors = heapDesc.NumDescriptors;
         m_HeapType = heapDesc.Type;
         m_StartCpuHandle = m_Heap->GetCPUDescriptorHandleForHeapStart();

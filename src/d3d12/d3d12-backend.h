@@ -171,8 +171,13 @@ namespace nvrhi::d3d12
         RefCountPtr<ID3D12PipelineLibrary> pipelineLibrary;
         std::shared_ptr<std::mutex> pipelineLibraryMutex = std::make_shared<std::mutex>();
 
+        // (Draxor fork) An error may be the first to show that the device is gone: then "Device Removed!" follows it
         void error(const std::string& message) const;
         void info(const std::string& message) const;
+
+        // (Draxor fork) Whether the device was removed. If so the message callback hears "Device Removed! " and `noticedAt`, what
+        // was asked of the device: nothing can be made on it any more, so a callback that wants to end the program does it there
+        bool checkDeviceRemoved(const char* noticedAt) const;
     };
 
     class StaticDescriptorHeap : public IDescriptorHeap

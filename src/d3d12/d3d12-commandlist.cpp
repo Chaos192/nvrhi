@@ -23,6 +23,7 @@
 #include "d3d12-backend.h"
 #include <pix.h>
 #include <sstream>
+#include <iomanip>
 
 #include <nvrhi/common/misc.h>
 
@@ -100,8 +101,17 @@ namespace nvrhi::d3d12
             return nullptr;
         }
 
-        m_Context.device->CreateCommandAllocator(d3dCommandListType, IID_PPV_ARGS(&commandList->allocator));
-        m_Context.device->CreateCommandList(0, d3dCommandListType, commandList->allocator, nullptr, IID_PPV_ARGS(&commandList->commandList));
+        HRESULT hr = m_Context.device->CreateCommandAllocator(d3dCommandListType, IID_PPV_ARGS(&commandList->allocator));
+        if (SUCCEEDED(hr))
+            hr = m_Context.device->CreateCommandList(0, d3dCommandListType, commandList->allocator, nullptr, IID_PPV_ARGS(&commandList->commandList));
+
+        if (FAILED(hr)) // (Draxor fork) a removed device, or no memory
+        {
+            std::stringstream ss;
+            ss << "Couldn't create a command list, HRESULT = 0x" << std::hex << std::setw(8) << hr;
+            m_Context.error(ss.str());
+            return nullptr;
+        }
 
         commandList->commandList->QueryInterface(IID_PPV_ARGS(&commandList->commandList4));
         commandList->commandList->QueryInterface(IID_PPV_ARGS(&commandList->commandList6));
@@ -246,9 +256,13 @@ namespace nvrhi::d3d12
 
             if (chunk->lastSubmittedInstance <= completedInstance)
             {
-                chunk->allocator->Reset();
-                chunk->commandList->Reset(chunk->allocator, nullptr);
                 m_CommandListPool.pop_front();
+
+                if (FAILED(chunk->allocator->Reset()) || FAILED(chunk->commandList->Reset(chunk->allocator, nullptr)))
+                {
+                    m_Context.error("Couldn't reset a command list"); // (Draxor fork) a new one instead
+                    chunk = nullptr;
+                }
             }
             else
             {
@@ -259,6 +273,13 @@ namespace nvrhi::d3d12
         if (chunk == nullptr)
         {
             chunk = createInternalCommandList();
+        }
+
+        // (Draxor fork) There is nothing to record into. If the callback returns from this, the next command crashes
+        if (chunk == nullptr)
+        {
+            m_Context.messageCallback->message(MessageSeverity::Fatal, "There is no command list to record into: the graphics card has no memory left for one");
+            return;
         }
 
         m_ActiveCommandList = chunk;
@@ -320,7 +341,14 @@ namespace nvrhi::d3d12
         }
 #endif
 
-        m_ActiveCommandList->commandList->Close();
+        // (Draxor fork) It says so here when a command was wrong; submitting the list would remove the device
+        const HRESULT hr = m_ActiveCommandList->commandList->Close();
+        if (FAILED(hr))
+        {
+            std::stringstream ss;
+            ss << "A command list was closed with an error in it, HRESULT = 0x" << std::hex << std::setw(8) << hr;
+            m_Context.error(ss.str());
+        }
 
         clearStateCache();
 

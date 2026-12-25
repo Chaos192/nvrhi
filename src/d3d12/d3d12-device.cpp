@@ -37,6 +37,16 @@ namespace nvrhi::d3d12
     void Context::error(const std::string& message) const
     {
         messageCallback->message(MessageSeverity::Error, message.c_str());
+        checkDeviceRemoved(message.c_str());
+    }
+
+    bool Context::checkDeviceRemoved(const char* noticedAt) const
+    {
+        if (!device || SUCCEEDED(device->GetDeviceRemovedReason()))
+            return false;
+
+        messageCallback->message(MessageSeverity::Error, (std::string("Device Removed! ") + noticedAt).c_str());
+        return true;
     }
 
     void Context::info(const std::string& message) const
@@ -78,7 +88,8 @@ namespace nvrhi::d3d12
         {
             // If it's not, wait for it to finish using an event
             ResetEvent(event);
-            fence->SetEventOnCompletion(value, event);
+            if (FAILED(fence->SetEventOnCompletion(value, event)))
+                return; // (Draxor fork) a removed device: nobody would set the event
             WaitForSingleObject(event, INFINITE);
         }
     }
@@ -129,7 +140,8 @@ namespace nvrhi::d3d12
     {
         assert(queue);
         assert(this->lifetimeTracker);
-        m_Context.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence));
+        if (FAILED(m_Context.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))))
+            m_Context.error("Couldn't create a queue's fence");
     }
 
     uint64_t Queue::updateLastCompletedInstance()
@@ -137,6 +149,10 @@ namespace nvrhi::d3d12
         if (lastCompletedInstance < lastSubmittedInstance)
         {
             lastCompletedInstance = fence->GetCompletedValue();
+
+            // (Draxor fork) A removed device's fences have all been reached, with the highest value there is
+            if (lastCompletedInstance == UINT64_MAX)
+                m_Context.checkDeviceRemoved("a queue's fence");
         }
         return lastCompletedInstance;
     }
@@ -215,10 +231,11 @@ namespace nvrhi::d3d12
         if (desc.pCopyCommandQueue)
             m_Queues[int(CommandQueue::Copy)] = std::make_unique<Queue>(m_Context, desc.pCopyCommandQueue, createCommandListLifetimeTracker(CommandQueue::Copy));
 
-        m_Resources.depthStencilViewHeap.allocateResources(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, desc.depthStencilViewHeapSize, false);
-        m_Resources.renderTargetViewHeap.allocateResources(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, desc.renderTargetViewHeapSize, false);
-        m_Resources.shaderResourceViewHeap.allocateResources(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, desc.shaderResourceViewHeapSize, true);
-        m_Resources.samplerHeap.allocateResources(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, desc.samplerHeapSize, true);
+        if (FAILED(m_Resources.depthStencilViewHeap.allocateResources(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, desc.depthStencilViewHeapSize, false)) ||
+            FAILED(m_Resources.renderTargetViewHeap.allocateResources(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, desc.renderTargetViewHeapSize, false)) ||
+            FAILED(m_Resources.shaderResourceViewHeap.allocateResources(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, desc.shaderResourceViewHeapSize, true)) ||
+            FAILED(m_Resources.samplerHeap.allocateResources(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, desc.samplerHeapSize, true)))
+            m_Context.error("Couldn't create the descriptor heaps");
 
         m_Context.device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &m_Options, sizeof(m_Options));
         m_Context.device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &m_Options1, sizeof(m_Options1));
@@ -633,11 +650,7 @@ namespace nvrhi::d3d12
             (void)checked_cast<CommandList*>(pCommandLists[i])->executed(pQueue);
         }
 
-        HRESULT hr = m_Context.device->GetDeviceRemovedReason();
-        if (FAILED(hr))
-        {
-            m_Context.messageCallback->message(MessageSeverity::Error, "Device Removed!");
-        }
+        m_Context.checkDeviceRemoved("a command list's submit");
 
         return pQueue->lastSubmittedInstance;
     }

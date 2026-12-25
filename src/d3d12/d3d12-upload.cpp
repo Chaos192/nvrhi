@@ -24,6 +24,7 @@
 
 #include <nvrhi/common/misc.h>
 #include <sstream>
+#include <iomanip>
 
 namespace nvrhi::d3d12
 {
@@ -74,15 +75,16 @@ namespace nvrhi::d3d12
             nullptr,
             IID_PPV_ARGS(&chunk->buffer));
 
-        if (FAILED(hr))
-            return nullptr;
-
-        if (!m_IsScratchBuffer)
-        {
+        if (SUCCEEDED(hr) && !m_IsScratchBuffer)
             hr = chunk->buffer->Map(0, nullptr, &chunk->cpuVA);
 
-            if (FAILED(hr))
-                return nullptr;
+        if (FAILED(hr)) // (Draxor fork: with the reason)
+        {
+            std::stringstream ss;
+            ss << "Couldn't create " << (m_IsScratchBuffer ? "a scratch" : "an upload") << " buffer of " << size << " bytes, HRESULT = 0x"
+                << std::hex << std::setw(8) << hr;
+            m_Context.error(ss.str());
+            return nullptr;
         }
 
         chunk->bufferSize = size;
@@ -224,6 +226,9 @@ namespace nvrhi::d3d12
             else
             {
                 m_CurrentChunk = createChunk(sizeToAllocate);
+
+                if (!m_CurrentChunk)
+                    return false; // (Draxor fork; createChunk said why)
             }
         }
 

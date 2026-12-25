@@ -62,10 +62,19 @@ namespace nvrhi::vulkan
     {
         m_CurrentCmdBuf = m_Device->getQueue(m_CommandListParameters.queueType)->getOrCreateCommandBuffer();
 
+        // (Draxor fork) There is nothing to record into. If the callback returns from this, the next command crashes
+        if (!m_CurrentCmdBuf)
+        {
+            m_Context.messageCallback->message(MessageSeverity::Fatal, "There is no command buffer to record into: the graphics card has no memory left for one");
+            return;
+        }
+
         auto beginInfo = vk::CommandBufferBeginInfo()
             .setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
 
-        (void)m_CurrentCmdBuf->cmdBuf.begin(&beginInfo);
+        const vk::Result res = m_CurrentCmdBuf->cmdBuf.begin(&beginInfo);
+        if (res != vk::Result::eSuccess)
+            m_Context.failed(res, "CommandList::open"); // (Draxor fork)
         m_CurrentCmdBuf->referencedResources.push_back(this); // prevent deletion of e.g. UploadManager
 
         clearState();

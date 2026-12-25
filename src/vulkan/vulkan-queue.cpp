@@ -96,6 +96,8 @@ namespace nvrhi::vulkan
         if (m_CommandBuffersPool.empty())
         {
             cmdBuf = createCommandBuffer();
+            if (!cmdBuf)
+                return nullptr; // (Draxor fork; createCommandBuffer said why)
         }
         else
         {
@@ -206,7 +208,7 @@ namespace nvrhi::vulkan
         }
         catch (vk::DeviceLostError&)
         {
-            m_Context.messageCallback->message(MessageSeverity::Error, "Device Removed!");
+            m_Context.error("Device Removed! a command list's submit");
         }
 
         m_WaitSemaphores.clear();
