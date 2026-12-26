@@ -303,9 +303,12 @@ namespace nvrhi::vulkan
             vk::PipelineStageFlagBits2::eAccelerationStructureBuildKHR,
             vk::AccessFlagBits2::eAccelerationStructureWriteKHR,
             vk::ImageLayout::eUndefined },
+        // Draxor fork: a build reads its vertices, indices, transforms and instances as a shader does (VK_ACCESS_SHADER_READ_BIT);
+        // only the structures it is built from are read as such. Without it, positions that a compute pass has just written
+        // are not made visible to the build.
         { ResourceStates::AccelStructBuildInput,
             vk::PipelineStageFlagBits2::eAccelerationStructureBuildKHR,
-            vk::AccessFlagBits2::eAccelerationStructureReadKHR,
+            vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eAccelerationStructureReadKHR,
             vk::ImageLayout::eUndefined },
         { ResourceStates::AccelStructBuildBlas,
             vk::PipelineStageFlagBits2::eAccelerationStructureBuildKHR,
