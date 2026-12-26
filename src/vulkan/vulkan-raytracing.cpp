@@ -311,11 +311,12 @@ namespace nvrhi::vulkan
 
         Buffer* buffer = checked_cast<Buffer*>(om->dataBuffer.Get());
 
+        // (Draxor fork) Without a device address: that one is for capture and replay only, a feature that isn't switched on
+        // (VUID-VkMicromapCreateInfoEXT-deviceAddress-07433)
         auto create = vk::MicromapCreateInfoEXT()
             .setType(vk::MicromapTypeEXT::eOpacityMicromap)
             .setBuffer(buffer->buffer)
-            .setSize(buildSize.micromapSize)
-            .setDeviceAddress(getMutableBufferAddress(buffer, 0).deviceAddress);
+            .setSize(buildSize.micromapSize);
 
         om->opacityMicromap = m_Context.device.createMicromapEXTUnique(create, m_Context.allocationCallbacks);
         return rt::OpacityMicromapHandle::Create(om);

@@ -75,6 +75,14 @@ namespace nvrhi::vulkan
         if (desc.isAccelStructStorage)
             usageFlags |= vk::BufferUsageFlagBits::eAccelerationStructureStorageKHR;
 
+        // (Draxor fork) What an opacity micromap is built from and kept in needs usages of its own (VUID-vkCmdBuildMicromapsEXT-data-07510,
+        // VUID-VkMicromapCreateInfoEXT-buffer-07435)
+        if (m_Context.extensions.EXT_opacity_micromap && desc.isAccelStructBuildInput)
+            usageFlags |= vk::BufferUsageFlagBits::eMicromapBuildInputReadOnlyEXT;
+
+        if (m_Context.extensions.EXT_opacity_micromap && desc.isAccelStructStorage)
+            usageFlags |= vk::BufferUsageFlagBits::eMicromapStorageEXT;
+
         if (desc.isShaderBindingTable)
             usageFlags |= vk::BufferUsageFlagBits::eShaderBindingTableKHR;
 
