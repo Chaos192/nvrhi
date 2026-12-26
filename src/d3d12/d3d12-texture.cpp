@@ -1542,6 +1542,9 @@ namespace nvrhi::d3d12
             // let the validation layer handle the messages
             return;
 
+        m_Instance->referencedResources.push_back(dest); // (Draxor fork)
+        m_Instance->referencedResources.push_back(src);
+
         if (m_EnableAutomaticBarriers)
         {
             requireTextureState(_dest, dstSubresources, ResourceStates::ResolveDest);

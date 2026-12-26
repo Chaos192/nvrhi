@@ -597,6 +597,8 @@ namespace nvrhi::vulkan
             return;
 
         assert(m_CurrentCmdBuf);
+        m_CurrentCmdBuf->referencedResources.push_back(dest); // (Draxor fork)
+        m_CurrentCmdBuf->referencedResources.push_back(src);
 
         std::vector<vk::ImageResolve> regions;
 
@@ -634,6 +636,7 @@ namespace nvrhi::vulkan
         assert(m_CurrentCmdBuf);
         
         subresources = subresources.resolve(texture->desc, false);
+        m_CurrentCmdBuf->referencedResources.push_back(texture); // (Draxor fork) as every other command: its owner may let go of it before the list is closed
 
         if (m_EnableAutomaticBarriers)
         {
@@ -677,6 +680,7 @@ namespace nvrhi::vulkan
         assert(m_CurrentCmdBuf);
         
         subresources = subresources.resolve(texture->desc, false);
+        m_CurrentCmdBuf->referencedResources.push_back(texture); // (Draxor fork) as every other command: its owner may let go of it before the list is closed
 
         if (m_EnableAutomaticBarriers)
         {
