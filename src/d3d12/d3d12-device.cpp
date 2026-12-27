@@ -223,6 +223,7 @@ namespace nvrhi::d3d12
         m_Context.logBufferLifetime = desc.logBufferLifetime;
         m_Context.messageCallback = desc.errorCB;
         m_Context.pipelineLibrary = desc.pPipelineLibrary; // (Draxor fork)
+        m_Context.pipelineStateFlags = desc.pipelineStateFlags; // (Draxor fork)
 
         if (desc.pGraphicsCommandQueue)
             m_Queues[int(CommandQueue::Graphics)] = std::make_unique<Queue>(m_Context, desc.pGraphicsCommandQueue, createCommandListLifetimeTracker(CommandQueue::Graphics));
@@ -403,11 +404,8 @@ namespace nvrhi::d3d12
                 m_ShaderExecutionReorderingSupported = (ser & NVAPI_D3D12_RAYTRACING_THREAD_REORDERING_CAP_STANDARD) == NVAPI_D3D12_RAYTRACING_THREAD_REORDERING_CAP_STANDARD;
             }
         }
-#if NVRHI_D3D12_WITH_DXR12_OPACITY_MICROMAP
-    #ifdef NVRHI_WITH_RTXMU
-        m_OpacityMicromapSupported = false; // RTXMU does not support OMMs
-    #endif
-#endif // NVRHI_D3D12_WITH_DXR12_OPACITY_MICROMAP
+        // (Draxor fork) With DXR 1.2 RTXMU doesn't stand in the way of micromaps: it hands the inputs of a build on to D3D12 as they
+        // are, and the micromaps are inside them. (With NVAPI, below, it does: such a build is a call of NVAPI's own.)
 #if NVRHI_WITH_NVAPI_OPACITY_MICROMAP
 #ifdef NVRHI_WITH_RTXMU
         m_OpacityMicromapSupported = false; // RTXMU does not support OMMs

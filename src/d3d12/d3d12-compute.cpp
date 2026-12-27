@@ -51,6 +51,7 @@ namespace nvrhi::d3d12
         desc.pRootSignature = pRS->handle;
         Shader* shader = checked_cast<Shader*>(state.CS.Get());
         desc.CS = { &shader->bytecode[0], shader->bytecode.size() };
+        desc.Flags = m_Context.pipelineStateFlags; // (Draxor fork)
 
 #if NVRHI_D3D12_WITH_NVAPI
         if (!shader->extensions.empty())
@@ -71,6 +72,8 @@ namespace nvrhi::d3d12
         // (Draxor fork) From DeviceDesc::pPipelineLibrary when it has it
         PipelineKeyHasher key;
         key.addValue(pRS->blobHash).addBytecode(desc.CS);
+        if (desc.Flags != D3D12_PIPELINE_STATE_FLAG_NONE) // (without any, the key is that of the libraries saved before)
+            key.addValue(desc.Flags);
 
         pipelineState = loadOrCreatePipelineState(m_Context, key.key(L'C'), desc,
             [](ID3D12PipelineLibrary* library, LPCWSTR name, const D3D12_COMPUTE_PIPELINE_STATE_DESC* d, REFIID riid, void** out)

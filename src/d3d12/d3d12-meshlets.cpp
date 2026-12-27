@@ -62,6 +62,7 @@ namespace nvrhi::d3d12
             ALIGNED_TYPE SampleMask_Type;           UINT SampleMask;
             ALIGNED_TYPE RenderTargets_Type;        D3D12_RT_FORMAT_ARRAY RenderTargets;
             ALIGNED_TYPE DSVFormat_Type;            DXGI_FORMAT DSVFormat;
+            ALIGNED_TYPE Flags_Type;                D3D12_PIPELINE_STATE_FLAGS Flags; // (Draxor fork)
         } psoDesc = { };
 #pragma warning(pop)
 
@@ -77,6 +78,8 @@ namespace nvrhi::d3d12
         psoDesc.SampleMask_Type = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK;
         psoDesc.RenderTargets_Type = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS;
         psoDesc.DSVFormat_Type = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT;
+        psoDesc.Flags_Type = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS;
+        psoDesc.Flags = m_Context.pipelineStateFlags;
 
         psoDesc.RootSignature = pRS->handle;
 

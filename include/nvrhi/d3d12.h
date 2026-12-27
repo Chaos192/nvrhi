@@ -144,6 +144,11 @@ namespace nvrhi::d3d12
         // and stored into it when they're created, keyed by a hash of their description. The application creates it
         // (from data it saved, ID3D12Device1::CreatePipelineLibrary) and serializes it; NVRHI only uses it.
         ID3D12PipelineLibrary* pPipelineLibrary = nullptr;
+
+        // (Draxor fork) Every graphics, meshlet and compute pipeline state is created with these. For what is a matter of the
+        // whole application, such as that ray queries of shaders older than shader model 6.9 may meet opacity micromaps
+        // (D3D12_PIPELINE_STATE_FLAG_RAYQUERY_ALLOW_OPACITY_MICROMAPS_ON_PRE_SM69_SHADERS, from Agility SDK 620 on).
+        D3D12_PIPELINE_STATE_FLAGS pipelineStateFlags = D3D12_PIPELINE_STATE_FLAG_NONE;
     };
 
     NVRHI_API DeviceHandle createDevice(const DeviceDesc& desc);

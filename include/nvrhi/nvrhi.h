@@ -3715,7 +3715,8 @@ namespace nvrhi
         // A temporary memory region for the build is suballocated using the scratch buffer manager attached to the
         // command list. The size of this memory region is determined automatically inside this function.
         // - DX11: Not supported.
-        // - DX12: Maps to NvAPI_D3D12_BuildRaytracingOpacityMicromapArray and requires NVAPI.
+        // - DX12: Maps to BuildRaytracingAccelerationStructure with DXR 1.2 (NVRHI_D3D12_WITH_DXR12_OPACITY_MICROMAP), otherwise to
+        //   NvAPI_D3D12_BuildRaytracingOpacityMicromapArray, which requires NVAPI.
         // - Vulkan: Maps to vkCmdBuildMicromapsEXT.
         virtual void buildOpacityMicromap(rt::IOpacityMicromap* omm, const rt::OpacityMicromapDesc& desc) = 0;
         

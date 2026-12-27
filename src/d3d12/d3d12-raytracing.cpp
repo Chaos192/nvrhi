@@ -131,6 +131,7 @@ namespace
         void SetOMMTriangles(D3D12RaytracingGeometryDesc& triangles, D3D12_RAYTRACING_GEOMETRY_OMM_LINKAGE_DESC* linkage)
         {
             m_data.type = D3D12_RAYTRACING_GEOMETRY_TYPE_OMM_TRIANGLES;
+            m_data.flags = triangles.m_data.flags; // (Draxor fork)
             m_data.ommTriangles.pTriangles = &triangles.m_data.triangles;
             m_data.ommTriangles.pOmmLinkage = linkage;
         }
@@ -196,18 +197,19 @@ namespace
             m_ommGeomDescs.resize(numDescs);
             m_ommGeomDescsPtr.resize(numDescs);
             m_ommLinkageDescs.resize(numDescs);
+            // (Draxor fork) A geometry stays what it is until it gets a micromap (AddOMMLinkageDesc): one build may have both kinds
             for (uint32_t i = 0; i < numDescs; ++i)
-            {
-                m_ommGeomDescs[i].SetOMMTriangles(m_geomDescs[i], &m_ommLinkageDescs[i]);
-                m_ommGeomDescsPtr[i] = &m_ommGeomDescs[i];
-            }
+                m_ommGeomDescsPtr[i] = &m_geomDescs[i];
             m_desc.ppGeometryDescs = m_ommGeomDescsPtr.data();
             m_desc.NumDescs = numDescs;
             m_desc.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY_OF_POINTERS;
         }
 
-        D3D12_RAYTRACING_GEOMETRY_OMM_LINKAGE_DESC& GetOMMLinkageDesc(uint32_t index)
+        // (Draxor fork) After SetOMMDescCount: the triangles of geometry `index` have a micromap, which is to be filled in here
+        D3D12_RAYTRACING_GEOMETRY_OMM_LINKAGE_DESC& AddOMMLinkageDesc(uint32_t index)
         {
+            m_ommGeomDescs[index].SetOMMTriangles(m_geomDescs[index], &m_ommLinkageDescs[index]);
+            m_ommGeomDescsPtr[index] = &m_ommGeomDescs[index];
             return m_ommLinkageDescs[index];
         }
 #endif
@@ -644,10 +646,17 @@ namespace nvrhi::d3d12
 #endif
 
 #if NVRHI_D3D12_WITH_DXR12_OPACITY_MICROMAP
+    // (Draxor fork) Its triangles have a micromap, or at least an index each that says they are all there or all cut away
+    static bool hasOpacityMicromap(const rt::GeometryDesc& geometryDesc)
+    {
+        const auto& triangles = geometryDesc.geometryData.triangles;
+        return geometryDesc.geometryType == rt::GeometryType::Triangles && (triangles.opacityMicromap != nullptr || triangles.ommIndexBuffer != nullptr);
+    }
+
     static void fillD3dGeometryOMMLinkageDesc(D3D12_RAYTRACING_GEOMETRY_OMM_LINKAGE_DESC& outLinkage, const rt::GeometryDesc& geometryDesc)
     {
         const auto& triangles = geometryDesc.geometryData.triangles;
-        outLinkage.OpacityMicromapArray = triangles.opacityMicromap->getDeviceAddress();
+        outLinkage.OpacityMicromapArray = triangles.opacityMicromap == nullptr ? 0 : triangles.opacityMicromap->getDeviceAddress();
         outLinkage.OpacityMicromapBaseLocation = 0;
         outLinkage.OpacityMicromapIndexBuffer.StartAddress = triangles.ommIndexBuffer == nullptr ? 0 : checked_cast<Buffer*>(triangles.ommIndexBuffer)->gpuVA + triangles.ommIndexBufferOffset;
         outLinkage.OpacityMicromapIndexBuffer.StrideInBytes = triangles.ommIndexFormat == Format::R32_UINT ? 4 : 2;
@@ -747,7 +756,7 @@ namespace nvrhi::d3d12
             outASInputs.SetType(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL);
             outASInputs.SetFlags((D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS)desc.buildFlags);
             outASInputs.SetGeometryDescCount((UINT)desc.bottomLevelGeometries.size());
-            bool hasOMM = false;
+            [[maybe_unused]] bool hasOMM = false;
             for (uint32_t i = 0; i < desc.bottomLevelGeometries.size(); i++)
             {
                 const rt::GeometryDesc& srcDesc = desc.bottomLevelGeometries[i];
@@ -759,10 +768,9 @@ namespace nvrhi::d3d12
                 D3D12_GPU_VIRTUAL_ADDRESS transform4x4 = srcDesc.useTransform ? 16 : 0; 
                 D3D12RaytracingGeometryDesc& geomDesc = outASInputs.GetGeometryDesc(i);
                 fillD3dGeometryDesc(geomDesc, srcDesc, transform4x4);
-                if (srcDesc.geometryData.triangles.opacityMicromap != nullptr)
-                {
-                    hasOMM = true;
-                }
+#if NVRHI_D3D12_WITH_DXR12_OPACITY_MICROMAP
+                hasOMM |= hasOpacityMicromap(srcDesc); // (Draxor fork)
+#endif
             }
 #if NVRHI_D3D12_WITH_DXR12_OPACITY_MICROMAP
             if (hasOMM)
@@ -772,8 +780,8 @@ namespace nvrhi::d3d12
                 for (uint32_t i = 0; i < desc.bottomLevelGeometries.size(); i++)
                 {
                     const rt::GeometryDesc& srcDesc = desc.bottomLevelGeometries[i];
-                    D3D12_RAYTRACING_GEOMETRY_OMM_LINKAGE_DESC& outLinkage = outASInputs.GetOMMLinkageDesc(i);
-                    fillD3dGeometryOMMLinkageDesc(outLinkage, srcDesc);
+                    if (hasOpacityMicromap(srcDesc)) // (Draxor fork)
+                        fillD3dGeometryOMMLinkageDesc(outASInputs.AddOMMLinkageDesc(i), srcDesc);
                 }
             }
 #endif
@@ -2034,7 +2042,7 @@ namespace nvrhi::d3d12
             inputs.SetFlags((D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS)buildFlags);
 
         inputs.SetGeometryDescCount((UINT)numGeometries);
-        bool hasOMM = false;
+        [[maybe_unused]] bool hasOMM = false;
         for (uint32_t i = 0; i < numGeometries; i++)
         {
             const auto& geometryDesc = pGeometries[i];
@@ -2055,10 +2063,9 @@ namespace nvrhi::d3d12
 
             D3D12RaytracingGeometryDesc& geomDesc = inputs.GetGeometryDesc(i);
             fillD3dGeometryDesc(geomDesc, geometryDesc, gpuVA);
-            if (geometryDesc.geometryData.triangles.opacityMicromap != nullptr)
-            {
-                hasOMM = true;
-            }
+#if NVRHI_D3D12_WITH_DXR12_OPACITY_MICROMAP
+            hasOMM |= hasOpacityMicromap(geometryDesc); // (Draxor fork)
+#endif
         }
 #if NVRHI_D3D12_WITH_DXR12_OPACITY_MICROMAP
         if (hasOMM)
@@ -2068,8 +2075,8 @@ namespace nvrhi::d3d12
             for (uint32_t i = 0; i < numGeometries; i++)
             {
                 const rt::GeometryDesc& srcDesc = pGeometries[i];
-                D3D12_RAYTRACING_GEOMETRY_OMM_LINKAGE_DESC& outLinkage = inputs.GetOMMLinkageDesc(i);
-                fillD3dGeometryOMMLinkageDesc(outLinkage, srcDesc);
+                if (hasOpacityMicromap(srcDesc)) // (Draxor fork)
+                    fillD3dGeometryOMMLinkageDesc(inputs.AddOMMLinkageDesc(i), srcDesc);
             }
         }
 #endif

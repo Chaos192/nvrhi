@@ -52,6 +52,7 @@ namespace nvrhi::d3d12
 
         D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = {};
         desc.pRootSignature = pRS->handle;
+        desc.Flags = m_Context.pipelineStateFlags; // (Draxor fork)
 
         Shader* shader;
         shader = checked_cast<Shader*>(state.VS.Get());

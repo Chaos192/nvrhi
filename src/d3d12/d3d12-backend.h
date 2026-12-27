@@ -171,6 +171,9 @@ namespace nvrhi::d3d12
         RefCountPtr<ID3D12PipelineLibrary> pipelineLibrary;
         std::shared_ptr<std::mutex> pipelineLibraryMutex = std::make_shared<std::mutex>();
 
+        // (Draxor fork) DeviceDesc::pipelineStateFlags
+        D3D12_PIPELINE_STATE_FLAGS pipelineStateFlags = D3D12_PIPELINE_STATE_FLAG_NONE;
+
         // (Draxor fork) An error may be the first to show that the device is gone: then "Device Removed!" follows it
         void error(const std::string& message) const;
         void info(const std::string& message) const;
