@@ -264,6 +264,27 @@ namespace nvrhi::d3d12
 #endif
         }
 
+        // (Draxor fork) Shader model 6.9 brings dx::MaybeReorderThread to every card with ray tracing; whether one does more there than
+        // go on is asked with D3D12_FEATURE_D3D12_OPTIONS22, which the headers have from SDK 619 on. An older runtime refuses the number.
+        if (m_RayTracingSupported)
+        {
+            struct Options22
+            {
+                BOOL ShaderExecutionReorderingActuallyReorders;
+                BOOL CreateByteOffsetViewsSupported;
+                UINT Max1DDispatchSize;
+                UINT Max1DDispatchMeshSize;
+            } options22 = {};
+            constexpr D3D12_FEATURE featureOptions22 = static_cast<D3D12_FEATURE>(65);
+            D3D12_FEATURE_DATA_SHADER_MODEL shaderModel = { static_cast<D3D_SHADER_MODEL>(0x69) };
+            if (SUCCEEDED(m_Context.device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shaderModel, sizeof(shaderModel)))
+                && shaderModel.HighestShaderModel >= static_cast<D3D_SHADER_MODEL>(0x69)
+                && SUCCEEDED(m_Context.device->CheckFeatureSupport(featureOptions22, &options22, sizeof(options22))))
+            {
+                m_ShaderExecutionReorderingSupported = options22.ShaderExecutionReorderingActuallyReorders;
+            }
+        }
+
         if (SUCCEEDED(m_Context.device->QueryInterface(&m_Context.device2)) && hasOptions7)
         {
             m_MeshletsSupported = m_Options7.MeshShaderTier >= D3D12_MESH_SHADER_TIER_1;
@@ -401,7 +422,7 @@ namespace nvrhi::d3d12
             NVAPI_D3D12_RAYTRACING_THREAD_REORDERING_CAPS ser = NVAPI_D3D12_RAYTRACING_THREAD_REORDERING_CAP_NONE;
             if (NvAPI_D3D12_GetRaytracingCaps(m_Context.device, NVAPI_D3D12_RAYTRACING_CAPS_TYPE_THREAD_REORDERING, &ser, sizeof(ser)) == NVAPI_OK)
             {
-                m_ShaderExecutionReorderingSupported = (ser & NVAPI_D3D12_RAYTRACING_THREAD_REORDERING_CAP_STANDARD) == NVAPI_D3D12_RAYTRACING_THREAD_REORDERING_CAP_STANDARD;
+                m_ShaderExecutionReorderingSupported |= (ser & NVAPI_D3D12_RAYTRACING_THREAD_REORDERING_CAP_STANDARD) == NVAPI_D3D12_RAYTRACING_THREAD_REORDERING_CAP_STANDARD;
             }
         }
         // (Draxor fork) With DXR 1.2 RTXMU doesn't stand in the way of micromaps: it hands the inputs of a build on to D3D12 as they

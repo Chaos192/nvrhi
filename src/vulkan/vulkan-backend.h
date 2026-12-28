@@ -203,6 +203,7 @@ namespace nvrhi::vulkan
             bool EXT_conservative_rasterization = false;
             bool EXT_opacity_micromap = false;
             bool NV_ray_tracing_invocation_reorder = false;
+            bool EXT_ray_tracing_invocation_reorder = false; // (Draxor fork)
             bool NV_cluster_acceleration_structure = false;
             bool EXT_mutable_descriptor_type = false;
             bool KHR_dynamic_rendering_local_read = false; // (Draxor fork)
@@ -223,6 +224,9 @@ namespace nvrhi::vulkan
         vk::PhysicalDeviceFragmentShadingRatePropertiesKHR shadingRateProperties;
         vk::PhysicalDeviceOpacityMicromapPropertiesEXT opacityMicromapProperties;
         vk::PhysicalDeviceRayTracingInvocationReorderPropertiesNV nvRayTracingInvocationReorderProperties;
+#ifdef VK_EXT_ray_tracing_invocation_reorder // (Draxor fork)
+        vk::PhysicalDeviceRayTracingInvocationReorderPropertiesEXT rayTracingInvocationReorderProperties;
+#endif
         vk::PhysicalDeviceClusterAccelerationStructurePropertiesNV nvClusterAccelerationStructureProperties;
         vk::PhysicalDeviceFragmentShadingRateFeaturesKHR shadingRateFeatures;
         vk::PhysicalDeviceCooperativeVectorFeaturesNV coopVecFeatures;

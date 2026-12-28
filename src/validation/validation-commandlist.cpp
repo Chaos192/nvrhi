@@ -1256,7 +1256,7 @@ namespace nvrhi::validation
 
         m_GraphicsStateSet = false;
         m_ComputeStateSet = false;
-        m_MeshletStateSet = true;
+        m_MeshletStateSet = false; // (Draxor fork) it was true, and a dispatchMesh after this wasn't found out
         m_RayTracingStateSet = true;
         m_PushConstantsSet = false;
         m_CurrentRayTracingState = state;

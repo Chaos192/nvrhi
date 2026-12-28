@@ -1519,7 +1519,9 @@ namespace nvrhi::vulkan
         {
             RayTracingPipeline* pso = checked_cast<RayTracingPipeline*>(m_CurrentRayTracingState.shaderTable->getPipeline());
 
-            bindBindingSets(vk::PipelineBindPoint::eRayTracingKHR, pso->pipelineLayout, m_CurrentComputeState.bindings, pso->descriptorSetIdxToBindingIdx);
+            // (Draxor fork) ... the ray tracing state's: the compute state is empty here, and a constant buffer that was written
+            // between two dispatches kept its old version for the second one
+            bindBindingSets(vk::PipelineBindPoint::eRayTracingKHR, pso->pipelineLayout, m_CurrentRayTracingState.bindings, pso->descriptorSetIdxToBindingIdx);
 
             m_AnyVolatileBufferWrites = false;
         }
@@ -1692,10 +1694,15 @@ namespace nvrhi::vulkan
         auto pipelineClusters = vk::RayTracingPipelineClusterAccelerationStructureCreateInfoNV()
             .setAllowClusterAccelerationStructure(true);
 
+        // (Draxor fork) A pipeline has to say that its rays may meet structures with micromaps (as D3D12's does already)
+        const bool meetsMicromaps = desc.allowOpacityMicromaps && m_Context.extensions.EXT_opacity_micromap;
+
         auto pipelineFlags2 = vk::PipelineCreateFlags2CreateInfoKHR();
         if (m_Context.extensions.NV_ray_tracing_linear_swept_spheres)
         {
-            pipelineFlags2.setFlags(vk::PipelineCreateFlagBits2::eRayTracingAllowSpheresAndLinearSweptSpheresNV);
+            // (these replace the flags of the create info below)
+            pipelineFlags2.setFlags(vk::PipelineCreateFlagBits2::eRayTracingAllowSpheresAndLinearSweptSpheresNV
+                | (meetsMicromaps ? vk::PipelineCreateFlagBits2::eRayTracingOpacityMicromapEXT : vk::PipelineCreateFlags2()));
         }
 
         // Build the linked list of extension structures
@@ -1709,6 +1716,7 @@ namespace nvrhi::vulkan
             .setStages(shaderStages)
             .setGroups(shaderGroups)
             .setLayout(pso->pipelineLayout)
+            .setFlags(meetsMicromaps ? vk::PipelineCreateFlagBits::eRayTracingOpacityMicromapEXT : vk::PipelineCreateFlags())
             .setMaxPipelineRayRecursionDepth(desc.maxRecursionDepth)
             .setPLibraryInfo(&libraryInfo)
             .setPNext(pNext);

@@ -103,6 +103,9 @@ namespace nvrhi::vulkan
             { VK_KHR_RAY_TRACING_POSITION_FETCH_EXTENSION_NAME, &m_Context.extensions.KHR_ray_tracing_position_fetch },
             { VK_EXT_MESH_SHADER_EXTENSION_NAME, &m_Context.extensions.EXT_mesh_shader },
             { VK_NV_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME, &m_Context.extensions.NV_ray_tracing_invocation_reorder },
+#ifdef VK_EXT_ray_tracing_invocation_reorder // (Draxor fork) every maker's, with SPV_EXT_shader_invocation_reorder
+            { VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME, &m_Context.extensions.EXT_ray_tracing_invocation_reorder },
+#endif
             { VK_NV_CLUSTER_ACCELERATION_STRUCTURE_EXTENSION_NAME, &m_Context.extensions.NV_cluster_acceleration_structure },
             { VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME, &m_Context.extensions.EXT_mutable_descriptor_type },
             { VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME, &m_Context.extensions.NV_cooperative_vector },
@@ -148,6 +151,9 @@ namespace nvrhi::vulkan
         vk::PhysicalDeviceFragmentShadingRatePropertiesKHR shadingRateProperties;
         vk::PhysicalDeviceOpacityMicromapPropertiesEXT opacityMicromapProperties;
         vk::PhysicalDeviceRayTracingInvocationReorderPropertiesNV nvRayTracingInvocationReorderProperties;
+#ifdef VK_EXT_ray_tracing_invocation_reorder // (Draxor fork)
+        vk::PhysicalDeviceRayTracingInvocationReorderPropertiesEXT rayTracingInvocationReorderProperties;
+#endif
         vk::PhysicalDeviceClusterAccelerationStructurePropertiesNV nvClusterAccelerationStructureProperties;
         vk::PhysicalDeviceCooperativeVectorPropertiesNV nvCoopVecProperties;
         vk::PhysicalDeviceSubgroupProperties subgroupProperties;
@@ -194,6 +200,14 @@ namespace nvrhi::vulkan
             pNext = &nvRayTracingInvocationReorderProperties;
         }
 
+#ifdef VK_EXT_ray_tracing_invocation_reorder // (Draxor fork)
+        if (m_Context.extensions.EXT_ray_tracing_invocation_reorder)
+        {
+            rayTracingInvocationReorderProperties.pNext = pNext;
+            pNext = &rayTracingInvocationReorderProperties;
+        }
+#endif
+
         if (m_Context.extensions.NV_cluster_acceleration_structure)
         {
             nvClusterAccelerationStructureProperties.pNext = pNext;
@@ -217,6 +231,9 @@ namespace nvrhi::vulkan
         m_Context.shadingRateProperties = shadingRateProperties;
         m_Context.opacityMicromapProperties = opacityMicromapProperties;
         m_Context.nvRayTracingInvocationReorderProperties = nvRayTracingInvocationReorderProperties;
+#ifdef VK_EXT_ray_tracing_invocation_reorder // (Draxor fork)
+        m_Context.rayTracingInvocationReorderProperties = rayTracingInvocationReorderProperties;
+#endif
         m_Context.subgroupProperties = subgroupProperties;
         m_Context.nvClusterAccelerationStructureProperties = nvClusterAccelerationStructureProperties;
         m_Context.coopVecProperties = nvCoopVecProperties;
@@ -414,6 +431,12 @@ namespace nvrhi::vulkan
             return m_Context.extensions.KHR_ray_query;
         case Feature::ShaderExecutionReordering:
         {
+#ifdef VK_EXT_ray_tracing_invocation_reorder // (Draxor fork)
+            if (m_Context.extensions.EXT_ray_tracing_invocation_reorder)
+            {
+                return vk::RayTracingInvocationReorderModeEXT::eReorder == m_Context.rayTracingInvocationReorderProperties.rayTracingInvocationReorderReorderingHint;
+            }
+#endif
             if (m_Context.extensions.NV_ray_tracing_invocation_reorder)
             {
                 return vk::RayTracingInvocationReorderModeNV::eReorder == m_Context.nvRayTracingInvocationReorderProperties.rayTracingInvocationReorderReorderingHint;
