@@ -330,6 +330,9 @@ namespace nvrhi::d3d12
 
     void CommandList::close()
     {
+        // (Draxor fork) First what setBufferState or setTextureState asked for as the last thing: it would become one barrier with the way back to
+        // the initial state, into both states at once. To be read and written is no state, and the list couldn't be closed
+        commitBarriers();
         m_StateTracker.keepBufferInitialStates();
         m_StateTracker.keepTextureInitialStates();
         commitBarriers();

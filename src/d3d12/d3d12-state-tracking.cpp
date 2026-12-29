@@ -27,6 +27,20 @@
 
 namespace nvrhi::d3d12
 {
+    // (Draxor fork) A state that writes stands alone. With another one beside it ResourceBarrier fails, the command list can't be closed and
+    // the device is lost, and nothing says which resource it was: a buffer that one draw binds to read and to write, mostly
+    static void reportStatesThatExclude(const D3D12_RESOURCE_STATES states, const char* kind, const std::string& debugName, ResourceStates before, ResourceStates after, IMessageCallback* messageCallback)
+    {
+        constexpr uint32_t writes = D3D12_RESOURCE_STATE_RENDER_TARGET | D3D12_RESOURCE_STATE_UNORDERED_ACCESS | D3D12_RESOURCE_STATE_DEPTH_WRITE
+            | D3D12_RESOURCE_STATE_STREAM_OUT | D3D12_RESOURCE_STATE_COPY_DEST | D3D12_RESOURCE_STATE_RESOLVE_DEST;
+        if ((uint32_t(states) & writes) == 0 || (uint32_t(states) & (uint32_t(states) - 1)) == 0)
+            return;
+        std::stringstream ss;
+        ss << "The " << kind << " " << utils::DebugNameToString(debugName) << " is wanted in states that exclude each other: 0x" << std::hex << uint32_t(after)
+            << " (0x" << uint32_t(states) << " in D3D12) after 0x" << uint32_t(before) << ". Is it bound to be read and written by the same draw?";
+        messageCallback->message(MessageSeverity::Error, ss.str().c_str());
+    }
+
     void CommandList::setResourceStatesForBindingSet(IBindingSet* _bindingSet)
     {
         if (_bindingSet->getDesc() == nullptr)
@@ -232,6 +246,7 @@ namespace nvrhi::d3d12
             D3D12_RESOURCE_BARRIER d3dbarrier{};
             const D3D12_RESOURCE_STATES stateBefore = convertResourceStates(barrier.stateBefore);
             const D3D12_RESOURCE_STATES stateAfter = convertResourceStates(barrier.stateAfter);
+            reportStatesThatExclude(stateAfter, "texture", barrier.texture->descRef.debugName, barrier.stateBefore, barrier.stateAfter, m_Context.messageCallback);
             if (stateBefore != stateAfter)
             {
                 d3dbarrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -268,6 +283,7 @@ namespace nvrhi::d3d12
             D3D12_RESOURCE_BARRIER d3dbarrier{};
             const D3D12_RESOURCE_STATES stateBefore = convertResourceStates(barrier.stateBefore);
             const D3D12_RESOURCE_STATES stateAfter = convertResourceStates(barrier.stateAfter);
+            reportStatesThatExclude(stateAfter, "buffer", buffer->desc.debugName, barrier.stateBefore, barrier.stateAfter, m_Context.messageCallback);
             if (stateBefore != stateAfter && 
                 (stateBefore & D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE) == 0 &&
                 (stateAfter & D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE) == 0)
